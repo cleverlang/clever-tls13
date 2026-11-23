@@ -11,7 +11,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 rounds=${1:-15}; ms=${2:-150}
 O=${OSSL_PREFIX:-/opt/homebrew/opt/openssl@4}
-B=out/bench
+B=out/benchrun
 mkdir -p "$B" bench/results
 export CLEVER_TV=strict
 tools/dist.sh "$B/dist" > /dev/null

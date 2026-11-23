@@ -1,0 +1,7 @@
+# 2026-11-23T10:51:50Z Apple M5 Max; OpenSSL 4.1.0 23 Oct 2026 (Library: OpenSSL 4.1.0 23 Oct 2026); rustls 0.23.46 (aws-lc-rs 1.19.0); clever 40cf52f
+handshake X25519            clever    101.5  openssl    220.2  rustls     93.9  us | openssl/clever 2.168 rustls/clever 0.926  (clever: client 62.2 us, server 37.4 us)
+handshake X25519MLKEM768    clever    127.0  openssl    297.7  rustls    119.6  us | openssl/clever 2.336 rustls/clever 0.939  (clever: client 78.7 us, server 46.2 us)
+records      64 B            clever      182  openssl       92  rustls      156  MB/s | openssl/clever 1.985 rustls/clever 1.170
+records    1024 B            clever      702  openssl      719  rustls      716  MB/s | openssl/clever 0.976 rustls/clever 0.980
+records   16384 B            clever     1319  openssl     1097  rustls      994  MB/s | openssl/clever 1.202 rustls/clever 1.324
+records 1048576 B            clever     1297  openssl     1093  rustls     1043  MB/s | openssl/clever 1.188 rustls/clever 1.245
