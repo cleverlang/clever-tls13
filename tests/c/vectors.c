@@ -173,9 +173,90 @@ static void rfc8448(const char *path) {
   printf("%s: %d key schedule steps\n", path, steps);
 }
 
+/* The same trace through the engine's key schedule and transcript code (unit_schedule):
+ * the handshake's own messages and (EC)DHE secret in, every secret, both Finished MACs
+ * and the IVs out, against the trace's values */
+static void rfc8448_engine(const char *path) {
+  FILE *f = fopen(path, "r");
+  if (!f) { printf("FAIL cannot open %s\n", path); bad++; return; }
+  static char line[16384];
+  static uint8_t msgs[8192];
+  uint64_t lens[10] = {0};
+  size_t nm = 0, off = 0;
+  int sh_seen = 0, hrr = strstr(path, "hrr") != NULL;
+  uint8_t shared[32] = {0}, want[7][32], ivs[4][12];
+  int have = 0;
+  memset(want, 0, sizeof want);
+  while (fgets(line, sizeof line, f)) {
+    if (strncmp(line, "step ", 5)) continue;
+    char *bar = strstr(line, " | ");
+    if (!bar) continue;
+    *bar = 0;
+    char *title = line + 5;
+    nf = 0;
+    for (char *t = strtok(bar + 3, " \n"); t && nf < 16; t = strtok(NULL, " \n")) {
+      char *eq = strchr(t, '=');
+      if (!eq) continue;
+      *eq = 0;
+      snprintf(F[nf].name, sizeof F[nf].name, "%s", t);
+      F[nf].n = unhex(eq + 1, F[nf].v, sizeof F[nf].v);
+      nf++;
+    }
+    static const char *msg_fields[] = {"ClientHello", "ServerHello", "EncryptedExtensions", "Certificate",
+                                       "CertificateVerify", "Finished"};
+    if (strstr(title, "construct")) {
+      for (int i = 0; i < 6; i++) {
+        field_t *m = get(msg_fields[i]);
+        if (m && strstr(title, msg_fields[i]) && nm < 10) {
+          memcpy(msgs + off, m->v, m->n); lens[nm++] = m->n; off += m->n;
+          if (i == 5) { memcpy(want[3 + 3 * (strstr(title, "client") != NULL)], m->v + 4, 32); have++; }
+          if (i == 1) sh_seen++;
+        }
+      }
+    }
+    field_t *exp = get("expanded"), *sec = get("secret"), *ikm = get("IKM");
+    if (strstr(title, "extract secret \"handshake\"") && ikm) memcpy(shared, ikm->v, 32);
+    if (strstr(title, "extract secret \"master\"") && sec) { memcpy(want[2], sec->v, 32); have++; }
+    if (exp && strstr(title, "derive secret \"tls13 c hs traffic\"")) { memcpy(want[0], exp->v, 32); have++; }
+    if (exp && strstr(title, "derive secret \"tls13 s hs traffic\"")) { memcpy(want[1], exp->v, 32); have++; }
+    if (exp && strstr(title, "derive secret \"tls13 c ap traffic\"")) { memcpy(want[4], exp->v, 32); have++; }
+    if (exp && strstr(title, "derive secret \"tls13 s ap traffic\"")) { memcpy(want[5], exp->v, 32); have++; }
+    field_t *iv = get("iv_expanded");
+    if (iv && iv->n == 12) {
+      int j = -1;
+      if (strstr(title, "server derive write traffic keys for handshake")) j = 0;
+      if (strstr(title, "server derive read traffic keys for handshake")) j = 1;
+      if (strstr(title, "server derive write traffic keys for application")) j = 2;
+      if (strstr(title, "client derive write traffic keys for application")) j = 3;
+      if (j >= 0) { memcpy(ivs[j], iv->v, 12); have++; }
+    }
+  }
+  fclose(f);
+  (void)sh_seen;
+  checks++;
+  if (have != 11 || nm != (size_t)(hrr ? 9 : 7)) { bad++; printf("FAIL %s: trace incomplete (%d values, %zu messages)\n", path, have, nm); return; }
+  static uint8_t st[200000];
+  uint8_t out[272];
+  checks++;
+  if (!unit_schedule(out, st, sizeof st, msgs, off, (const uint8_t *)lens, hrr, shared)) { bad++; printf("FAIL %s: unit_schedule refused\n", path); return; }
+  static const char *names[7] = {"c hs traffic", "s hs traffic", "master secret", "server Finished",
+                                 "c ap traffic", "s ap traffic", "client Finished"};
+  for (int i = 0; i < 7; i++) {
+    char what[160]; snprintf(what, sizeof what, "%s (engine): %s", path, names[i]);
+    expect(what, out + 32 * i, want[i], 32);
+  }
+  static const char *ivn[4] = {"server hs IV", "client hs IV", "server ap IV", "client ap IV"};
+  for (int j = 0; j < 4; j++) {
+    char what[160]; snprintf(what, sizeof what, "%s (engine): %s", path, ivn[j]);
+    expect(what, out + 224 + 12 * j, ivs[j], 12);
+  }
+  printf("%s: the engine's key schedule over %zu messages: 7 secrets/MACs and 4 IVs\n", path, nm);
+}
+
 int main(int argc, char **argv) {
   kat_sha_hmac_hkdf();
   for (int i = 1; i < argc; i++) rfc8448(argv[i]);
+  for (int i = 1; i < argc; i++) rfc8448_engine(argv[i]);
   printf("vectors: %d checks, %d failures\n", checks, bad);
   return bad != 0;
 }
