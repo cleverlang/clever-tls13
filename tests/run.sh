@@ -62,7 +62,7 @@ for target in c wasm; do
   sites=$(python3 -I tools/sites.py src/api.clv --target $target 2>&1 | grep -c '^src/' || true)
   [[ $sites == 0 ]] || { python3 -I tools/sites.py src/api.clv --target $target | grep '^src/'; fail "trap sites in the package ($target)"; }
 done
-echo "   14 exports @noabort(strict); no trap instruction in the C, none reachable in either wasm"
+echo "   $(wc -l < tests/noabort.expect | tr -d " ") exports @noabort(strict); no trap instruction in the C, none reachable in either wasm"
 
 step "secrets"
 python3 -I tools/declassify.py src | diff -u tests/declassify.expect - || fail "the declassifications differ from tests/declassify.expect"

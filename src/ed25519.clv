@@ -651,9 +651,12 @@ data Affine(val x: Array<U64, 5>, val y: Array<U64, 5>)
 
 // Strict mode uses RFC 8032 §5.1.3. Zcash permits noncanonical field encodings
 // and either sign bit for zero. Both modes reject points off the curve.
-// (clever-tls13: a (valid, point) pair instead of crypto's Result, whose unwrap left an
-// `unreachable` site)
-private fun edDecodePoint(enc: &Array<U8, 32>, strict: Bool): (Bool, Affine) {
+// (clever-tls13: crypto's version returned a Result, whose unwrap left an `unreachable`
+// site; here a refusal is an x whose first limb is all ones, which no decoded point has:
+// its limbs are below 2^52. A (Bool, Affine) tuple is what `clever lock` cannot name yet,
+// and a record with a Bool brings in the prelude's codec laws.)
+private const REFUSED: U64 = 0xFFFFFFFFFFFFFFFFu64
+private fun edDecodePoint(enc: &Array<U8, 32>, strict: Bool): Affine {
   val y = feFromBytes(enc)
   if (strict) {
     // y < p: encoding it again must give back the low 255 bits.
@@ -661,7 +664,7 @@ private fun edDecodePoint(enc: &Array<U8, 32>, strict: Bool): (Bool, Affine) {
     feToBytes(chk, y)
     var diff = chk[31] ^ (enc[31] & 127)
     for (i in 0u32 until 31) { diff = diff | (chk[i] ^ enc[i]) }
-    if (diff != 0) { return (false, Affine(FE_ZERO, FE_ZERO)) }
+    if (diff != 0) { return Affine([REFUSED, 0u64, 0u64, 0u64, 0u64], FE_ZERO) }
   }
   // x^2 = u / v with u = y^2 - 1, v = d y^2 + 1; candidate x = u v^3 (u v^7)^((p - 5) / 8)
   val yy = feSq(y)
@@ -672,7 +675,7 @@ private fun edDecodePoint(enc: &Array<U8, 32>, strict: Bool): (Bool, Affine) {
   var x = feMul(feMul(u, v3), fePow22523(feMul(u, v7)))
   val vxx = feMul(v, feSq(x))
   if (!feEq(vxx, u)) {
-    if (!feEq(vxx, feNeg(u))) { return (false, Affine(FE_ZERO, FE_ZERO)) }
+    if (!feEq(vxx, feNeg(u))) { return Affine([REFUSED, 0u64, 0u64, 0u64, 0u64], FE_ZERO) }
     x = feMul(x, SQRT_M1)
   }
   var xb = [0u8; 32]
@@ -680,9 +683,9 @@ private fun edDecodePoint(enc: &Array<U8, 32>, strict: Bool): (Bool, Affine) {
   var nz = 0u8
   for (i in 0u32 until 32) { nz = nz | xb[i] }
   val sign = enc[31] >> 7
-  if (strict && nz == 0 && sign == 1) { return (false, Affine(FE_ZERO, FE_ZERO)) }
+  if (strict && nz == 0 && sign == 1) { return Affine([REFUSED, 0u64, 0u64, 0u64, 0u64], FE_ZERO) }
   if ((xb[0] & 1) != sign) { x = feNeg(x) }
-  (true, Affine(x, y))
+  Affine(x, y)
 }
 
 // The canonical encoding of a point (RFC 8032 §5.1.2).
@@ -716,8 +719,8 @@ private fun edVerifyEncoded(
 ): Bool {
   val s = edSignatureScalar(sig)
   if (!scBelowL(s)) { return false }
-  val (ok, a) = edDecodePoint(pk, strict)
-  if (!ok) { return false }
+  val a = edDecodePoint(pk, strict)
+  if (a.x[0] == REFUSED) { return false }
   val r = edSignaturePoint(a, s, pk, sig, msg)
   var enc = [0u8; 32]
   edEncode(enc, r)
