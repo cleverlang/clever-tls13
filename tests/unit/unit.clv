@@ -1,6 +1,9 @@
 package unit
 
-import tls13.{hmac, hkdfExtract, hkdfExpand, expandLabel, sha512Two, sha256Secret}
+import tls13.{hmac, hkdfExtract, hkdfExpand, expandLabel, sha512Two, sha256Secret, aeadSeal, aeadOpen,
+  innerEnd, ed25519Sign, ed25519PublicKey, ed25519Verify, p256Verify, mlkemKeygen, mlkemEncaps,
+  mlkemDecaps, thInit, thUpdate, thFinal, sha256Pub, sha512Pub}
+import crypto.{mlkem768Keygen, mlkem768Encaps, mlkem768Decaps}
 
 // Test entry points over the tls13 package's internals, for the gate (tests/c/*.c): each
 // takes and returns plain bytes so the C tests can compare against published vectors.
@@ -25,3 +28,66 @@ export fun unit_hkdf_expand(out: &mut Array<Secret<U8>, 255>, n: U64, prk: &Byte
 @noabort(strict)
 export fun unit_expand_label(out: &mut Array<Secret<U8>, 255>, n: U64, secret: &Bytes, label: &Bytes, ctx: &Bytes): Bool =
   if (n > 255u64) { false } else { expandLabel(out.sub(0u64, n), secret, label, ctx) }
+
+// ---- record protection, signatures, key exchange, public hashes ----
+
+@noabort(strict)
+export fun unit_aead_seal(ct: &mut Bytes, tag: &mut Array<U8, 16>, key: &Array<Secret<U8>, 32>,
+  nonce: &Array<U8, 12>, aad: &Bytes, pt: &Bytes) { aeadSeal(ct, tag, key, nonce, aad, pt) }
+
+@noabort(strict)
+export fun unit_aead_open(pt: &mut Bytes, tag: &Array<U8, 16>, key: &Array<Secret<U8>, 32>,
+  nonce: &Array<U8, 12>, aad: &Bytes, ct: &Bytes): Bool = aeadOpen(pt, tag, key, nonce, aad, ct)
+
+@noabort(strict)
+export fun unit_inner_end(p: &Bytes): U64 = innerEnd(p)
+
+@noabort(strict)
+export fun unit_ed_sign(sig: &mut Array<U8, 64>, pk: &mut Array<U8, 32>, seed: &Array<Secret<U8>, 32>, msg: &Bytes) {
+  ed25519PublicKey(pk, seed)
+  ed25519Sign(sig, seed, pk, msg)
+}
+
+@noabort(strict)
+export fun unit_ed_verify(pk: &Array<U8, 32>, sig: &Array<U8, 64>, msg: &Bytes): Bool = ed25519Verify(pk, sig, msg)
+
+@noabort(strict)
+export fun unit_p256_verify(pk: &Array<U8, 65>, e: &Array<U8, 32>, r: &Array<U8, 32>, s: &Array<U8, 32>): Bool =
+  p256Verify(pk, e, r, s)
+
+@noabort(strict)
+export fun unit_mlkem_keygen(ek: &mut Array<U8, 1184>, dk: &mut Array<Secret<U8>, 2400>, d: &Array<Secret<U8>, 32>,
+  z: &Array<Secret<U8>, 32>) { mlkemKeygen(ek, dk, d, z) }
+
+@noabort(strict)
+export fun unit_mlkem_encaps(ct: &mut Array<U8, 1088>, ss: &mut Array<Secret<U8>, 32>, ek: &Array<U8, 1184>,
+  m: &Array<Secret<U8>, 32>) { mlkemEncaps(ct, ss, ek, m) }
+
+@noabort(strict)
+export fun unit_mlkem_decaps(ss: &mut Array<Secret<U8>, 32>, dk: &Array<Secret<U8>, 2400>, ct: &Array<U8, 1088>) {
+  mlkemDecaps(ss, dk, ct)
+}
+
+// crypto's ML-KEM, the reference for the differential test (not @noabort: crypto's matrix
+// sampling keeps trap sites)
+export fun ref_mlkem_keygen(ek: &mut Array<U8, 1184>, dk: &mut Array<Secret<U8>, 2400>, d: &Array<U8, 32>,
+  z: &Array<Secret<U8>, 32>) { mlkem768Keygen(ek, dk, d, z) }
+export fun ref_mlkem_encaps(ct: &mut Array<U8, 1088>, ss: &mut Array<Secret<U8>, 32>, ek: &Array<U8, 1184>,
+  m: &Array<U8, 32>) { mlkem768Encaps(ct, ss, ek, m) }
+export fun ref_mlkem_decaps(ss: &mut Array<Secret<U8>, 32>, dk: &Array<Secret<U8>, 2400>, ct: &Array<U8, 1088>) {
+  mlkem768Decaps(ss, dk, ct)
+}
+
+// SHA-256 of a || b through the streaming context, and directly; SHA-512 of a || b || c
+@noabort(strict)
+export fun unit_th(out: &mut Array<U8, 32>, out2: &mut Array<U8, 32>, a: &Bytes, b: &Bytes) {
+  var c: Array<U8, 104> = [0; 104]
+  thInit(c)
+  thUpdate(c, a)
+  thUpdate(c, b)
+  thFinal(c, out)
+  sha256Pub(out2, a, b)
+}
+
+@noabort(strict)
+export fun unit_sha512_pub(out: &mut Array<U8, 64>, a: &Bytes, b: &Bytes, c: &Bytes) { sha512Pub(out, a, b, c) }

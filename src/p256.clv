@@ -1,0 +1,94 @@
+package tls13
+
+import crypto.{P256, P256Fp, P256Fn}
+
+// ECDSA verification on P-256 (SEC 1 §4.1.4, FIPS 186-5): the certificate signatures and
+// CertificateVerify of servers with P-256 keys (ecdsa_secp256r1_sha256). Public data only,
+// variable time. The curve, its fields, the point table and the constant-time lookup are
+// crypto's (lib/crypto/weierstrass.clv's ShortWeierstrass instance P256); this file
+// repeats crypto's `ecdsaVerify` with three parts of its own: the point decoding takes the
+// uncompressed form only (crypto's generic decode also carries the compressed form's
+// square root, whose generic Tonelli-Shanks branch leaves an underflow site for a field
+// where it is never taken), and the double-scalar multiplication's window index is
+// computed with wrapping arithmetic (crypto's `5 * i + j` is an overflow site to the
+// `@noabort` prover), and so is the table lookup's digit.
+
+private const NW: U32 = 52u32        // 64 * 4 / 5 + 1 windows of five bits
+
+// bit b of k (0 past the top)
+private inline fun bitAt(k: &Array<U64, 4>, b: U32): U64 =
+  if (b >= 256u32) { 0u64 } else { (k[(b >> 6) & 3u32] >> (b & 63u32).toU64()) & 1u64 }
+
+// the six bits b(5i - 1) .. b(5i + 4) of window i (Booth recoding, as crypto's `window`)
+private inline fun window(k: &Array<U64, 4>, i: U32): U64 {
+  var x = 0u64
+  for (j in 0u32 until 6u32) {
+    val b = 5u32 *% i +% j
+    if (b >= 1u32 && i < NW) { x = x | (bitAt(k, b -% 1u32) << j.toU64()) }
+  }
+  x
+}
+
+// [d] p for the digit of the window bits x from the table of p (crypto's `lookup`, every
+// entry read; the digit's magnitude computed from the six window bits with wrapping
+// arithmetic: crypto's `x + 1` is an overflow site to the prover)
+private inline fun lookup(t: &Array<P256.Point, 16>, x: U64): P256.Point {
+  val neg = ((x >> 5) & 1u64) == 1u64
+  val h = ((x & 63u64) +% 1u64) >> 1
+  val mag = select(neg, 32u64 -% h, h)
+  var r = P256.IDENTITY
+  for (i in 0u64 until 16u64) { r = P256.choose(i +% 1u64 == mag, t[i], r) }
+  P256.Point(r.x, P256Fp.choose(neg, P256Fp.neg(r.y), r.y), r.z)
+}
+
+// [k1] p + [k2] q (crypto's mul2, interleaved signed windows)
+private fun mul2(p: P256.Point, k1: Array<U64, 4>, q: P256.Point, k2: Array<U64, 4>): P256.Point {
+  val tp = P256.table(p)
+  val tq = P256.table(q)
+  var r = P256.add(lookup(tp, window(k1, NW -% 1u32)), lookup(tq, window(k2, NW -% 1u32)))
+  for (w in 1u32 until NW) {
+    val i = NW -% 1u32 -% w
+    r = P256.add(P256.add(P256.dbl5(r), lookup(tp, window(k1, i))), lookup(tq, window(k2, i)))
+  }
+  r
+}
+
+// The signature (r, s) (big-endian, 32 bytes each) of the hash e (32 bytes) under the
+// public key pub = 04 || x || y, which must be on the curve with canonical coordinates.
+fun p256Verify(pub: &Array<U8, 65>, e: &Array<U8, 32>, r: &Array<U8, 32>, s: &Array<U8, 32>): Bool {
+  if (pub[0] != 4u8) { return false }
+  var xb: Array<U8, 32> = [0; 32]
+  var yb: Array<U8, 32> = [0; 32]
+  for (i in 0u64 until 32u64) {
+    xb[i] = pub[1u64 +% i]
+    yb[i] = pub[33u64 +% i]
+  }
+  val x = P256Fp.fromBytes(xb)
+  val y = P256Fp.fromBytes(yb)
+  if (!x.ok || !y.ok || !P256.onCurve(x.v, y.v)) { return false }
+  val q = P256.fromAffine(x.v, y.v)
+  val rr = P256Fn.fromBytes(r)
+  val ss = P256Fn.fromBytes(s)
+  if (!rr.ok || !ss.ok || P256Fn.isZero(rr.v) || P256Fn.isZero(ss.v)) { return false }
+  // e as an integer, reduced mod n (e < 2^256 < 2 n)
+  var ei: Array<U64, 4> = [0; 4]
+  for (i in 0u64 until 32u64) {
+    val k = 31u64 -% i
+    ei[(k >> 3) & 3u64] = ei[(k >> 3) & 3u64] | (e[i].toU64() << (8u64 *% (k & 7u64)))
+  }
+  var d: Array<U64, 4> = [0; 4]
+  var bo = false
+  for (i in 0u64 until 4u64) {
+    val (v, o) = subBorrow(ei[i], P256Fn.M[i], bo)
+    d[i] = v
+    bo = o
+  }
+  val em = P256Fn.toMont(P256Fn.choose(bo, ei, d))
+  val w = P256Fn.inv(ss.v)
+  val u1 = P256Fn.fromMont(P256Fn.mul(em, w))
+  val u2 = P256Fn.fromMont(P256Fn.mul(rr.v, w))
+  val rp = mul2(P256.G, u1, q, u2)
+  val a = P256.toAffine(rp)
+  if (!a.ok) { return false }
+  P256Fn.eq(P256.reduceToScalar(P256Fp.fromMont(a.p.x)), P256Fn.fromMont(rr.v))
+}

@@ -1,0 +1,93 @@
+package tls13
+
+import crypto.{edMulSecret, P3Secret, scReduceSecret, scAddSecret, scCondSubLSecret, feInvertSecret,
+  feMulSecret, feToBytesSecret}
+
+// Ed25519 signing (RFC 8032 §5.1.5, §5.1.6) for the server's CertificateVerify. The seed,
+// its hash, the clamped scalar s, the prefix, the nonce r and the product k s are
+// `Secret<..>`; the points [s]B (the public key) and [r]B (R) are declassified once
+// encoded, as is S = r + k s mod L, all three being published. The scalar multiplications
+// are crypto's constant-time `edMulSecret` (complete twisted Edwards additions, 4-bit
+// windows read by a full scan of the table); SHA-512 over the secrets is sha2.clv's.
+
+private const BX: Array<U64, 5> = [0x62d608f25d51au64, 0x412a4b4f6592au64, 0x75b7171a4b31du64,
+  0x1ff60527118feu64, 0x216936d3cd6e5u64]
+private const BY: Array<U64, 5> = [0x6666666666658u64, 0x4ccccccccccccu64, 0x1999999999999u64,
+  0x3333333333333u64, 0x6666666666666u64]
+private const BT: Array<U64, 5> = [0x68ab3a5b7dda3u64, 0xeea2a5eadbbu64, 0x2af8df483c27eu64,
+  0x332b375274732u64, 0x67875f0fd78b7u64]
+
+// B, the base point, in extended coordinates (x, y, 1, x y)
+private fun basePoint(): P3Secret = P3Secret([BX[0], BX[1], BX[2], BX[3], BX[4]],
+  [BY[0], BY[1], BY[2], BY[3], BY[4]], [1u64, 0u64, 0u64, 0u64, 0u64], [BT[0], BT[1], BT[2], BT[3], BT[4]])
+
+// the encoding of [k]B (RFC 8032 §5.1.2), declassified: it is published
+private fun encodeMulB(out: &mut Array<U8, 32>, k: Array<Secret<U64>, 4>) {
+  val p = edMulSecret(basePoint(), k)
+  val zi = feInvertSecret(p.z)
+  var xb: Array<Secret<U8>, 32> = [0; 32]
+  var yb: Array<Secret<U8>, 32> = [0; 32]
+  feToBytesSecret(xb, feMulSecret(p.x, zi))
+  feToBytesSecret(yb, feMulSecret(p.y, zi))
+  yb[31] = yb[31] | ((xb[0] & 1u8) << 7)
+  for (i in 0u64 until 32u64) { out[i] = declassify(yb[i]) }
+}
+
+// SHA-512(seed): the clamped scalar s (low half) and the prefix (high half)
+private fun expandSeed(s: &mut Array<Secret<U64>, 4>, prefix: &mut Array<Secret<U8>, 32>,
+  seed: &Array<Secret<U8>, 32>) {
+  var h: Array<Secret<U8>, 64> = [0; 64]
+  val empty: Array<U8, 0> = []
+  sha512Two(h, seed, empty)
+  h[0] = h[0] & 248u8
+  h[31] = (h[31] & 127u8) | 64u8
+  for (i in 0u64 until 4u64) { s[i] = h.loadLe64(8u64 * i) }
+  for (i in 0u64 until 32u64) { prefix[i] = h[32u64 + i] }
+}
+
+// the public key of a seed: the encoding of [s]B
+fun ed25519PublicKey(pk: &mut Array<U8, 32>, seed: &Array<Secret<U8>, 32>) {
+  var s: Array<Secret<U64>, 4> = [0; 4]
+  var prefix: Array<Secret<U8>, 32> = [0; 32]
+  expandSeed(s, prefix, seed)
+  encodeMulB(pk, [s[0], s[1], s[2], s[3]])
+}
+
+// the 512-bit product k s (k public, s secret), schoolbook over 64-bit limbs
+private fun mulScalars(k: &Array<U64, 4>, s: &Array<Secret<U64>, 4>): Array<Secret<U64>, 8> {
+  var t: Array<Secret<U64>, 8> = [0; 8]
+  for (i in 0u64 until 4u64) {
+    var carry: Secret<U64> = 0u64
+    for (j in 0u64 until 4u64) {
+      val p = mulWide(s[j], k[i]) +% t[(i +% j) & 7u64].toU128() +% carry.toU128()
+      t[(i +% j) & 7u64] = p.truncU64()
+      carry = (p >> 64).truncU64()
+    }
+    t[(i +% 4u64) & 7u64] = carry
+  }
+  t
+}
+
+// sig = R || S for msg under seed (whose public key is pk)
+fun ed25519Sign(sig: &mut Array<U8, 64>, seed: &Array<Secret<U8>, 32>, pk: &Array<U8, 32>, msg: &Bytes) {
+  var s: Array<Secret<U64>, 4> = [0; 4]
+  var prefix: Array<Secret<U8>, 32> = [0; 32]
+  expandSeed(s, prefix, seed)
+  // r = SHA-512(prefix || msg) mod L
+  var rh: Array<Secret<U8>, 64> = [0; 64]
+  sha512Two(rh, prefix, msg)
+  val r = scReduceSecret([rh.loadLe64(0u64), rh.loadLe64(8u64), rh.loadLe64(16u64), rh.loadLe64(24u64),
+    rh.loadLe64(32u64), rh.loadLe64(40u64), rh.loadLe64(48u64), rh.loadLe64(56u64)])
+  var rEnc: Array<U8, 32> = [0; 32]
+  encodeMulB(rEnc, r)
+  // k = SHA-512(R || A || msg) mod L (public)
+  var kh: Array<U8, 64> = [0; 64]
+  sha512Pub(kh, rEnc, pk, msg)
+  val k = scReduce([kh.loadLe64(0u64), kh.loadLe64(8u64), kh.loadLe64(16u64), kh.loadLe64(24u64),
+    kh.loadLe64(32u64), kh.loadLe64(40u64), kh.loadLe64(48u64), kh.loadLe64(56u64)])
+  // S = r + k s mod L: k s < 2^508 reduced, then one conditional subtraction (both < L)
+  val ks = scReduceSecret(mulScalars(k, s))
+  val sum = scCondSubLSecret(scAddSecret(r, ks))
+  for (i in 0u64 until 32u64) { sig[i] = rEnc[i] }
+  for (i in 0u64 until 4u64) { sig.storeLe64(32u64 + 8u64 * i, declassify(sum[i])) }
+}

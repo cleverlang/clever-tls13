@@ -1,0 +1,176 @@
+package tls13
+
+// The memory of a connection, all of it the caller's, in three buffers: the type checker
+// keeps every secret out of the public two, and a call never reads and writes one buffer
+// through two arguments (SPEC-v1 §3.2), so a record is decrypted from one into the other.
+//
+//   state  (Bytes, ST_SIZE)                public: phase, sequence numbers, lengths, the
+//                                          transcript hash, the peer's public key, and the
+//                                          record input, output and handshake buffers
+//   work   (Bytes, WK_SIZE)                public: a record's plaintext (and application
+//                                          data not yet read), a flight being built
+//   keys   (Array<Secret<U8>, KS_SIZE>)    secret: the caller's entropy, private keys,
+//                                          shared secrets, traffic secrets, keys and IVs
+//
+// Offsets below; scalars are little-endian U64 read and written through the guarded
+// helpers of this file (out of range: read 0, write nothing), so no access depends on the
+// buffers being as large as they should be for its safety.
+
+// ---- the public state -----------------------------------------------------------------
+
+const ST_MAGIC: U64 = 0u64            // STATE_MAGIC once initialized
+const ST_ROLE: U64 = 8u64             // ROLE_CLIENT or ROLE_SERVER
+const ST_PHASE: U64 = 16u64           // the handshake state (handshake.clv)
+const ST_GROUP: U64 = 24u64           // the negotiated group (GROUP_*), 0 before
+const ST_FLAGS: U64 = 32u64           // F_* bits
+const ST_ALERT: U64 = 40u64           // the alert sent or received (fatal), 0: none
+const ST_RSEQ: U64 = 48u64            // sequence number of the next record read
+const ST_WSEQ: U64 = 56u64            // ... written
+const ST_REPOCH: U64 = 64u64          // keys reading: EPOCH_PLAIN, EPOCH_HS, EPOCH_AP
+const ST_WEPOCH: U64 = 72u64          // keys writing
+const ST_IN_LEN: U64 = 80u64          // bytes in the record input buffer
+const ST_OUT_LEN: U64 = 88u64         // bytes waiting in the output buffer
+const ST_APP_LEN: U64 = 96u64         // decrypted application bytes waiting
+const ST_APP_POS: U64 = 104u64        // ... of which already read
+const ST_HS_LEN: U64 = 112u64         // bytes in the handshake reassembly buffer
+const ST_PH_AUX: U64 = 120u64         // per-phase scratch
+const ST_PEER_KEY_ALG: U64 = 128u64   // the peer's certificate key: KEY_ED25519, KEY_P256
+const ST_SNI_LEN: U64 = 136u64        // server name (client) length
+const ST_CERT_LEN: U64 = 144u64       // the configured certificate DER: the server's own, or the client's trust anchor
+const ST_SID_LEN: U64 = 152u64        // legacy_session_id length
+const ST_COOKIE_LEN: U64 = 160u64     // HelloRetryRequest cookie length
+const ST_SHARED_LEN: U64 = 168u64     // bytes of the key exchange's shared secret (32 or 64)
+const ST_KU_COUNT: U64 = 176u64       // KeyUpdates received since the last record of data
+const ST_CCS_COUNT: U64 = 184u64      // ChangeCipherSpec records received
+const ST_SKIP_EARLY: U64 = 192u64     // server: bytes of rejected early data still to skip
+const ST_CR_LEN: U64 = 200u64         // client: CertificateRequest context length + 1 (0: none)
+const ST_NOW: U64 = 208u64            // client: the time certificates are checked at (Unix seconds, 0: not checked)
+const ST_GROUPS: U64 = 216u64         // the configured groups (G_* bits)
+const ST_SHARES: U64 = 224u64         // client: the groups it sent key shares for (G_* bits)
+const ST_PEER_SIG: U64 = 232u64       // the signature scheme the peer used
+const ST_TRANSCRIPT: U64 = 256u64     // crypto.sha256 context (104 bytes)
+const ST_CRANDOM: U64 = 384u64        // client random (32)
+const ST_SRANDOM: U64 = 416u64        // server random (32)
+const ST_SID: U64 = 448u64            // legacy_session_id (up to 32)
+const ST_SIGN_PUB: U64 = 480u64       // server: its Ed25519 public key (32)
+const ST_PEER_KEY: U64 = 512u64       // the peer's certificate public key (32 or 65)
+const ST_SNI: U64 = 640u64            // server name (client), up to SNI_MAX
+const ST_CR_CTX: U64 = 896u64         // client: CertificateRequest context, up to 255
+const ST_COOKIE: U64 = 1152u64        // HelloRetryRequest cookie, up to COOKIE_MAX
+const ST_KS_PUB: U64 = 2304u64        // our key share's public part (up to 1216 bytes)
+const ST_CERT: U64 = 4096u64          // configured certificate DER, up to CERT_MAX
+const ST_IN: U64 = 16384u64           // one record as it arrives (REC_HDR + MAX_CIPHER)
+const ST_OUT: U64 = ST_IN + IN_MAX    // records to send, up to OUT_MAX
+const ST_HS: U64 = ST_OUT + OUT_MAX   // handshake messages being reassembled, up to HS_MAX
+const ST_SIZE: U64 = ST_HS + HS_MAX
+
+const SNI_MAX: U64 = 255u64
+const COOKIE_MAX: U64 = 1152u64
+const CERT_MAX: U64 = 12288u64
+const IN_MAX: U64 = 16896u64          // 5 + 16384 + 256 = 16645, rounded up
+const OUT_MAX: U64 = 40960u64
+const HS_MAX: U64 = 49152u64          // a message of up to MSG_MAX bytes and the record after it
+const MSG_MAX: U64 = 32768u64         // the longest handshake message accepted (with its header)
+
+// ---- the public work buffer -----------------------------------------------------------
+
+const WK_PT: U64 = 0u64               // a record's plaintext; application data until read
+const WK_MSG: U64 = 16896u64          // handshake messages being built, then their inner plaintext
+const WK_SCR: U64 = 33792u64          // scratch: signed content, a received message's copy
+const WK_SIZE: U64 = WK_SCR + SCR_MAX
+const PT_MAX: U64 = 16896u64
+const BUILD_MAX: U64 = 16896u64
+const SCR_MAX: U64 = 4096u64
+
+const STATE_MAGIC: U64 = 0x31334c5452454c43u64   // "CLERTL13"
+const ROLE_CLIENT: U64 = 1u64
+const ROLE_SERVER: U64 = 2u64
+
+const EPOCH_PLAIN: U64 = 0u64
+const EPOCH_HS: U64 = 1u64
+const EPOCH_AP: U64 = 2u64
+
+// ST_FLAGS
+const F_HS_DONE: U64 = 1u64           // handshake complete: application data may flow
+const F_CLOSED_RECV: U64 = 2u64       // close_notify received
+const F_CLOSED_SENT: U64 = 4u64       // close_notify sent
+const F_FAILED: U64 = 8u64            // a fatal alert was sent or received: nothing more
+const F_HRR: U64 = 16u64              // a HelloRetryRequest happened
+const F_SENT_CCS: U64 = 32u64         // our middlebox-compatibility ChangeCipherSpec is out
+const F_KU_SEND: U64 = 64u64          // a KeyUpdate(update_not_requested) is owed to the peer
+const F_SNI_SENT: U64 = 128u64        // client: server_name was offered
+const F_CERT_REQ: U64 = 256u64        // client: the server asked for a certificate
+
+// ST_GROUPS, ST_SHARES
+const G_X25519: U64 = 1u64
+const G_MLKEM: U64 = 2u64             // X25519MLKEM768
+const GROUP_X25519: U64 = 0x001du64
+const GROUP_MLKEM: U64 = 0x11ecu64
+
+// ---- the secret store ----------------------------------------------------------------
+
+const KS_ENTROPY: U64 = 0u64          // the caller's random bytes (ENTROPY_LEN)
+const KS_X25519: U64 = 160u64         // our X25519 private key
+const KS_MLKEM_DK: U64 = 192u64       // our ML-KEM-768 decapsulation key (client, 2400)
+const KS_SHARED: U64 = 2592u64        // the key exchange's shared secret (32 or 64)
+const KS_HS: U64 = 2656u64            // handshake secret
+const KS_MASTER: U64 = 2688u64        // master secret
+const KS_C_HS: U64 = 2720u64          // client handshake traffic secret
+const KS_S_HS: U64 = 2752u64          // server handshake traffic secret
+const KS_C_AP: U64 = 2784u64          // client application traffic secret (current)
+const KS_S_AP: U64 = 2816u64          // server application traffic secret (current)
+const KS_SIGN: U64 = 2848u64          // the server's Ed25519 private key (seed)
+const KS_W_KEY: U64 = 2880u64         // writing: key (32), IV (12)
+const KS_W_IV: U64 = 2912u64
+const KS_R_KEY: U64 = 2928u64         // reading
+const KS_R_IV: U64 = 2960u64
+const KS_SIZE: U64 = 3072u64
+
+// the caller's entropy: [0, 32) random, [32, 64) session id, [64, 96) X25519 private key,
+// [96, 128) ML-KEM keygen d (client) or encapsulation seed m (server), [128, 160) ML-KEM z
+const ENTROPY_LEN: U64 = 160u64
+
+// ---- guarded access -----------------------------------------------------------------
+
+inline fun rd8(b: &Bytes, at: U64): U64 = if (at < b.len) { b[at].toU64() } else { 0u64 }
+inline fun wr8(b: &mut Bytes, at: U64, v: U64) { if (at < b.len) { b[at] = v.truncU8() } }
+inline fun rd16(b: &Bytes, at: U64): U64 = if (at <= b.len && b.len - at >= 2u64) { b.loadBe16(at).toU64() } else { 0u64 }
+inline fun rd24(b: &Bytes, at: U64): U64 = (rd8(b, at) << 16) | (rd8(b, at +% 1u64) << 8) | rd8(b, at +% 2u64)
+inline fun rd64(b: &Bytes, at: U64): U64 = if (at <= b.len && b.len - at >= 8u64) { b.loadLe64(at) } else { 0u64 }
+inline fun wr64(b: &mut Bytes, at: U64, v: U64) { if (at <= b.len && b.len - at >= 8u64) { b.storeLe64(at, v) } }
+inline fun wr16be(b: &mut Bytes, at: U64, v: U64) {
+  if (at <= b.len && b.len - at >= 2u64) { b.storeBe16(at, (v & 0xFFFFu64).truncU16()) }
+}
+inline fun wr24be(b: &mut Bytes, at: U64, v: U64) {
+  wr8(b, at, (v >> 16) & 255u64)
+  wr8(b, at +% 1u64, (v >> 8) & 255u64)
+  wr8(b, at +% 2u64, v & 255u64)
+}
+
+inline fun stGet(st: &Bytes, f: U64): U64 = rd64(st, f)
+inline fun stSet(st: &mut Bytes, f: U64, v: U64) { wr64(st, f, v) }
+inline fun hasFlag(st: &Bytes, f: U64): Bool = (rd64(st, ST_FLAGS) & f) != 0u64
+inline fun setFlag(st: &mut Bytes, f: U64) { wr64(st, ST_FLAGS, rd64(st, ST_FLAGS) | f) }
+
+// dst[at, at + n) = src[from, from + n) when both ranges are inside their buffers
+fun copyIn(dst: &mut Bytes, at: U64, src: &Bytes, from: U64, n: U64): Bool {
+  if (at > dst.len || n > dst.len - at || from > src.len || n > src.len - from) { return false }
+  dst.sub(at, n).copyFrom(src.sub(from, n))
+  true
+}
+
+// b[dst, dst + n) = b[src, src + n) within one buffer (the ranges may overlap when dst <=
+// src: a copy down, front to back), when both are inside it
+fun moveWithin(b: &mut Bytes, dst: U64, src: U64, n: U64): Bool {
+  if (dst > b.len || n > b.len - dst || src > b.len || n > b.len - src) { return false }
+  for (i in 0u64 until n) { b[dst +% i] = b[src +% i] }
+  true
+}
+
+// equal bytes (public data)
+fun bytesEq(a: &Bytes, at: U64, b: &Bytes, from: U64, n: U64): Bool {
+  if (at > a.len || n > a.len - at || from > b.len || n > b.len - from) { return false }
+  var diff = 0u8
+  for (i in 0u64 until n) { diff = diff | (a[at +% i] ^ b[from +% i]) }
+  diff == 0u8
+}

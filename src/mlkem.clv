@@ -1,0 +1,329 @@
+package tls13
+
+import crypto.{keccakF1600, keccakF1600x2, shake128Start, sha3_256, sha3_512Secret, shake256Secret,
+  mlkemNtt, mlkemInvNttMont, mlkemMulAcc, mlkemAccReduce, mlkemAccReduceAdd, mlkemAdd, mlkemCbd2,
+  mlkemEncode12, mlkemDecode12, mlkemDecodeDecompress10, mlkemDecodeDecompress4, mlkemAddMessage,
+  mlkemSubToMessage}
+
+// ML-KEM-768 (FIPS 203) with every secret typed `Secret<..>`: the seeds d and z, sigma, the
+// encapsulated message m, the coins r, the secret vectors, the decrypted message and the
+// re-encryption of decapsulation. Built from crypto's arithmetic (the NTT, the
+// multiply-accumulate, sampling from the centred binomial distribution, the encodings)
+// and its constant-time SHA-3 over secrets (keccakF1600Secret). crypto's own exports
+// (mlkem768Keygen, mlkem768Encaps, mlkem768Decaps) take d and m as public arrays and
+// declassify the decrypted message and z inside, to use the hardware Keccak; here only
+// public values are declassified: rho and the encapsulation key, the ciphertext, and
+// H(ek) read back from the decapsulation key. The matrix A (public, from rho) is
+// sampled with crypto's public Keccak; its rejection sampling is written here, with every
+// index checked where the `@noabort` prover can see it.
+
+// ---- the matrix A-hat (public) --------------------------------------------------------
+
+private fun squeeze128(s: &mut Array<U64, 25>, out: &mut Array<U8, 168>) {
+  keccakF1600(s)
+  for (i in 0u64 until 21u64) { out.storeLe64(8u64 * i, s[i]) }
+}
+
+private fun squeeze128x2(s0: &mut Array<U64, 25>, s1: &mut Array<U64, 25>, o0: &mut Array<U8, 168>,
+  o1: &mut Array<U8, 168>) {
+  keccakF1600x2(s0, s1)
+  for (i in 0u64 until 21u64) {
+    o0.storeLe64(8u64 * i, s0[i])
+    o1.storeLe64(8u64 * i, s1[i])
+  }
+}
+
+// One SHAKE128 block of SampleNTT (FIPS 203 Algorithm 7): the candidates below q are
+// appended to t[n0..]; the new count. Branch-free in the candidates, as crypto's.
+private fun rejBlock(t: &mut Array<U16, 384>, buf: &Array<U8, 168>, n0: U64): U64 {
+  var n = n0
+  for (i in 0u64 until 56u64) {
+    val b0 = buf[3u64 * i].toU16()
+    val b1 = buf[3u64 * i + 1u64].toU16()
+    val b2 = buf[3u64 * i + 2u64].toU16()
+    val d1 = b0 | ((b1 & 15u16) << 8)
+    val d2 = (b1 >> 4) | (b2 << 4)
+    if (n < 384u64) { t[n] = d1 }
+    n = n +% (d1 < 3329u16).toU64()
+    if (n < 384u64) { t[n] = d2 }
+    n = n +% (d2 < 3329u16).toU64()
+  }
+  n
+}
+
+// SampleNTT of two seeds at once (the states permuted together). FIPS 203's loop has no
+// bound; here 2^32 blocks, which no run reaches.
+private fun sampleNtt2(p0: &mut Array<U16, 256>, p1: &mut Array<U16, 256>, seed0: &Array<U8, 34>,
+  seed1: &Array<U8, 34>) {
+  var s0: Array<U64, 25> = [0; 25]
+  var s1: Array<U64, 25> = [0; 25]
+  var b0: Array<U8, 168> = [0; 168]
+  var b1: Array<U8, 168> = [0; 168]
+  var t0: Array<U16, 384> = [0; 384]
+  var t1: Array<U16, 384> = [0; 384]
+  shake128Start(s0, seed0)
+  shake128Start(s1, seed1)
+  var n0 = 0u64
+  var n1 = 0u64
+  for (blk in 0u64 until 0xFFFFFFFFu64) {
+    squeeze128x2(s0, s1, b0, b1)
+    if (n0 < 256u64) { n0 = rejBlock(t0, b0, n0) }
+    if (n1 < 256u64) { n1 = rejBlock(t1, b1, n1) }
+    if (n0 >= 256u64 && n1 >= 256u64) {
+      p0.copyFrom(t0.sub(0u64, 256u64))
+      p1.copyFrom(t1.sub(0u64, 256u64))
+      return
+    }
+  }
+}
+
+private fun sampleNtt(p: &mut Array<U16, 256>, seed: &Array<U8, 34>) {
+  var s: Array<U64, 25> = [0; 25]
+  var b: Array<U8, 168> = [0; 168]
+  var t: Array<U16, 384> = [0; 384]
+  shake128Start(s, seed)
+  var n = 0u64
+  for (blk in 0u64 until 0xFFFFFFFFu64) {
+    squeeze128(s, b)
+    n = rejBlock(t, b, n)
+    if (n >= 256u64) {
+      p.copyFrom(t.sub(0u64, 256u64))
+      return
+    }
+  }
+}
+
+// A-hat (entry (i, j) at 256 (3 i + j), from rho || j || i), or its transpose
+private fun matrix(a: &mut Array<U16, 2304>, rho: &Array<U8, 32>, transpose: Bool) {
+  var s0: Array<U8, 34> = [0; 34]
+  var s1: Array<U8, 34> = [0; 34]
+  s0.sub(0u64, 32u64).copyFrom(rho)
+  s1.sub(0u64, 32u64).copyFrom(rho)
+  for (k in 0u64 until 4u64) {
+    val e0 = 2u64 * k
+    val e1 = e0 + 1u64
+    s0[32] = (if (transpose) { e0 / 3u64 } else { e0 % 3u64 }).truncU8()
+    s0[33] = (if (transpose) { e0 % 3u64 } else { e0 / 3u64 }).truncU8()
+    s1[32] = (if (transpose) { e1 / 3u64 } else { e1 % 3u64 }).truncU8()
+    s1[33] = (if (transpose) { e1 % 3u64 } else { e1 / 3u64 }).truncU8()
+    sampleNtt2(a.sub(512u64 * k, 256u64), a.sub(512u64 * k + 256u64, 256u64), s0, s1)
+  }
+  s0[32] = 2u8
+  s0[33] = 2u8
+  sampleNtt(a.sub(2048u64, 256u64), s0)
+}
+
+// ---- secret sampling and encodings ----------------------------------------------------
+
+// SamplePolyCBD_2(PRF_2(seed, nonce)), PRF = SHAKE256, over secrets
+private fun noise(p: &mut Array<Secret<U16>, 256>, seed: &Array<Secret<U8>, 32>, nonce: U8) {
+  var inp: Array<Secret<U8>, 33> = [0; 33]
+  inp.sub(0u64, 32u64).copyFrom(seed)
+  inp[32] = nonce
+  var buf: Array<Secret<U8>, 128> = [0; 128]
+  shake256Secret(buf, inp)
+  mlkemCbd2(p, buf)
+}
+
+private inline fun compress10(x: Secret<U16>): Secret<U16> =
+  ((((x.toU64() << 10) +% 1665u64) *% 1290167u64) >> 32).truncU16() & 0x3FFu16
+
+private inline fun compress4(x: Secret<U16>): Secret<U8> =
+  ((((x.toU64() << 4) +% 1665u64) *% 80635u64) >> 28).truncU8() & 15u8
+
+// ByteEncode_10(Compress_10(p)), kept secret
+private fun compressEncode10(out: &mut Array<Secret<U8>, 320>, p: &Array<Secret<U16>, 256>) {
+  for (i in 0u64 until 64u64) {
+    val t0 = compress10(p[4u64 * i])
+    val t1 = compress10(p[4u64 * i + 1u64])
+    val t2 = compress10(p[4u64 * i + 2u64])
+    val t3 = compress10(p[4u64 * i + 3u64])
+    out[5u64 * i] = t0.truncU8()
+    out[5u64 * i + 1u64] = ((t0 >> 8) | (t1 << 2)).truncU8()
+    out[5u64 * i + 2u64] = ((t1 >> 6) | (t2 << 4)).truncU8()
+    out[5u64 * i + 3u64] = ((t2 >> 4) | (t3 << 6)).truncU8()
+    out[5u64 * i + 4u64] = (t3 >> 2).truncU8()
+  }
+}
+
+// ByteEncode_4(Compress_4(p)), kept secret
+private fun compressEncode4(out: &mut Array<Secret<U8>, 128>, p: &Array<Secret<U16>, 256>) {
+  for (i in 0u64 until 128u64) {
+    out[i] = compress4(p[2u64 * i]) | (compress4(p[2u64 * i + 1u64]) << 4)
+  }
+}
+
+// ---- K-PKE (FIPS 203 §5) ----------------------------------------------------------------
+
+// K-PKE.Encrypt (Algorithm 14) with secret m and coins r; the ciphertext is left secret
+// (decapsulation compares its re-encryption without revealing it)
+private fun pkeEncrypt(ct: &mut Array<Secret<U8>, 1088>, ek: &Array<U8, 1184>,
+  m: &Array<Secret<U8>, 32>, r: &Array<Secret<U8>, 32>) {
+  var a: Array<U16, 2304> = [0; 2304]
+  var y: Array<Secret<U16>, 768> = [0; 768]
+  var e1: Array<Secret<U16>, 768> = [0; 768]
+  var t: Array<Secret<U16>, 256> = [0; 256]
+  var u: Array<Secret<U16>, 256> = [0; 256]
+  var e: Array<Secret<U16>, 256> = [0; 256]
+  var acc: Array<Secret<U32>, 256> = [0; 256]
+  var c10: Array<Secret<U8>, 320> = [0; 320]
+  var c4: Array<Secret<U8>, 128> = [0; 128]
+  var rho: Array<U8, 32> = [0; 32]
+  rho.copyFrom(ek.sub(1152u64, 32u64))
+  matrix(a, rho, true)
+  for (i in 0u64 until 3u64) {
+    noise(y.sub(256u64 * i, 256u64), r, i.truncU8())
+    noise(e1.sub(256u64 * i, 256u64), r, (3u64 + i).truncU8())
+  }
+  for (i in 0u64 until 3u64) { mlkemNtt(y.sub(256u64 * i, 256u64)) }
+  // u[i] = NTT^-1(A-hat^T[i] . y-hat) + e1[i]
+  for (i in 0u64 until 3u64) {
+    acc.fill(0u32)
+    for (j in 0u64 until 3u64) {
+      mlkemMulAcc(acc, a.sub(768u64 * i + 256u64 * j, 256u64), y.sub(256u64 * j, 256u64))
+    }
+    mlkemAccReduce(u, acc)
+    mlkemInvNttMont(u)
+    mlkemAdd(u, e1.sub(256u64 * i, 256u64))
+    compressEncode10(c10, u)
+    ct.sub(320u64 * i, 320u64).copyFrom(c10)
+  }
+  // v = NTT^-1(t-hat . y-hat) + e2 + Decompress_1(m)
+  acc.fill(0u32)
+  for (i in 0u64 until 3u64) {
+    var tb: Array<Secret<U8>, 384> = [0; 384]
+    for (k in 0u64 until 384u64) { tb[k] = ek[384u64 * i + k] }
+    mlkemDecode12(t, tb)
+    mlkemMulAcc(acc, t, y.sub(256u64 * i, 256u64))
+  }
+  mlkemAccReduce(u, acc)
+  mlkemInvNttMont(u)
+  noise(e, r, 6u8)
+  mlkemAdd(u, e)
+  mlkemAddMessage(u, m)
+  compressEncode4(c4, u)
+  ct.sub(960u64, 128u64).copyFrom(c4)
+}
+
+// K-PKE.Decrypt (Algorithm 15)
+private fun pkeDecrypt(m: &mut Array<Secret<U8>, 32>, dk: &Array<Secret<U8>, 2400>, ct: &Array<U8, 1088>) {
+  var s: Array<Secret<U16>, 256> = [0; 256]
+  var u: Array<Secret<U16>, 256> = [0; 256]
+  var v: Array<Secret<U16>, 256> = [0; 256]
+  var acc: Array<Secret<U32>, 256> = [0; 256]
+  for (i in 0u64 until 3u64) {
+    mlkemDecode12(s, dk.sub(384u64 * i, 384u64))
+    mlkemDecodeDecompress10(u, ct.sub(320u64 * i, 320u64))
+    mlkemNtt(u)
+    mlkemMulAcc(acc, s, u)
+  }
+  mlkemAccReduce(u, acc)
+  mlkemInvNttMont(u)
+  mlkemDecodeDecompress4(v, ct.sub(960u64, 128u64))
+  mlkemSubToMessage(m, v, u)
+}
+
+// ---- ML-KEM (FIPS 203 §6) ----------------------------------------------------------------
+
+// ML-KEM.KeyGen_internal (Algorithm 16): dk = dk_pke || ek || H(ek) || z
+fun mlkemKeygen(ek: &mut Array<U8, 1184>, dk: &mut Array<Secret<U8>, 2400>,
+  d: &Array<Secret<U8>, 32>, z: &Array<Secret<U8>, 32>) {
+  var gin: Array<Secret<U8>, 33> = [0; 33]
+  gin.sub(0u64, 32u64).copyFrom(d)
+  gin[32] = 3u8
+  var g: Array<Secret<U8>, 64> = [0; 64]
+  sha3_512Secret(g, gin)                             // (rho, sigma) = G(d || k)
+  var rho: Array<U8, 32> = [0; 32]
+  var sigma: Array<Secret<U8>, 32> = [0; 32]
+  for (i in 0u64 until 32u64) {
+    rho[i] = declassify(g[i])                        // rho is part of ek: public
+    sigma[i] = g[32u64 + i]
+  }
+  var a: Array<U16, 2304> = [0; 2304]
+  matrix(a, rho, false)
+  var s: Array<Secret<U16>, 768> = [0; 768]
+  var e: Array<Secret<U16>, 768> = [0; 768]
+  for (i in 0u64 until 3u64) {
+    noise(s.sub(256u64 * i, 256u64), sigma, i.truncU8())
+    noise(e.sub(256u64 * i, 256u64), sigma, (3u64 + i).truncU8())
+  }
+  var enc: Array<Secret<U8>, 384> = [0; 384]
+  for (i in 0u64 until 3u64) {
+    mlkemNtt(s.sub(256u64 * i, 256u64))
+    mlkemEncode12(enc, s.sub(256u64 * i, 256u64))
+    dk.sub(384u64 * i, 384u64).copyFrom(enc)
+  }
+  var t: Array<Secret<U16>, 256> = [0; 256]
+  var acc: Array<Secret<U32>, 256> = [0; 256]
+  for (i in 0u64 until 3u64) {
+    acc.fill(0u32)                                   // t-hat[i] = A-hat[i] . s-hat + e-hat[i]
+    for (j in 0u64 until 3u64) {
+      mlkemMulAcc(acc, a.sub(768u64 * i + 256u64 * j, 256u64), s.sub(256u64 * j, 256u64))
+    }
+    mlkemNtt(e.sub(256u64 * i, 256u64))
+    mlkemAccReduceAdd(t, acc, e.sub(256u64 * i, 256u64))
+    mlkemEncode12(enc, t)
+    for (k in 0u64 until 384u64) { ek[384u64 * i + k] = declassify(enc[k]) }   // t-hat: public
+  }
+  ek.sub(1152u64, 32u64).copyFrom(rho)
+  var h: Array<U8, 32> = [0; 32]
+  sha3_256(h, ek)
+  for (k in 0u64 until 1184u64) { dk[1152u64 + k] = ek[k] }
+  for (k in 0u64 until 32u64) {
+    dk[2336u64 + k] = h[k]
+    dk[2368u64 + k] = z[k]
+  }
+}
+
+// ML-KEM.Encaps_internal (Algorithm 17): (K, r) = G(m || H(ek)), ct = K-PKE.Encrypt(ek, m, r).
+// The caller checks ek first (crypto's mlkem768CheckEk, FIPS 203 §7.2).
+fun mlkemEncaps(ct: &mut Array<U8, 1088>, ss: &mut Array<Secret<U8>, 32>, ek: &Array<U8, 1184>,
+  m: &Array<Secret<U8>, 32>) {
+  var h: Array<U8, 32> = [0; 32]
+  sha3_256(h, ek)
+  var gin: Array<Secret<U8>, 64> = [0; 64]
+  for (i in 0u64 until 32u64) {
+    gin[i] = m[i]
+    gin[32u64 + i] = h[i]
+  }
+  var g: Array<Secret<U8>, 64> = [0; 64]
+  sha3_512Secret(g, gin)
+  var r: Array<Secret<U8>, 32> = [0; 32]
+  for (i in 0u64 until 32u64) {
+    ss[i] = g[i]
+    r[i] = g[32u64 + i]
+  }
+  var c: Array<Secret<U8>, 1088> = [0; 1088]
+  pkeEncrypt(c, ek, m, r)
+  for (i in 0u64 until 1088u64) { ct[i] = declassify(c[i]) }   // the ciphertext: public
+}
+
+// ML-KEM.Decaps_internal (Algorithm 18) with implicit rejection: K' when re-encrypting the
+// decrypted message gives ct back, J(z || ct) otherwise, chosen by a mask (nothing
+// branches on the comparison, and the re-encryption is never declassified)
+fun mlkemDecaps(ss: &mut Array<Secret<U8>, 32>, dk: &Array<Secret<U8>, 2400>, ct: &Array<U8, 1088>) {
+  var m: Array<Secret<U8>, 32> = [0; 32]
+  pkeDecrypt(m, dk, ct)
+  var gin: Array<Secret<U8>, 64> = [0; 64]
+  for (i in 0u64 until 32u64) {
+    gin[i] = m[i]
+    gin[32u64 + i] = dk[2336u64 + i]                 // H(ek)
+  }
+  var g: Array<Secret<U8>, 64> = [0; 64]
+  sha3_512Secret(g, gin)                             // (K', r') = G(m' || h)
+  var r: Array<Secret<U8>, 32> = [0; 32]
+  for (i in 0u64 until 32u64) { r[i] = g[32u64 + i] }
+  var jin: Array<Secret<U8>, 1120> = [0; 1120]
+  for (i in 0u64 until 32u64) { jin[i] = dk[2368u64 + i] }
+  for (i in 0u64 until 1088u64) { jin[32u64 + i] = ct[i] }
+  var kbar: Array<Secret<U8>, 32> = [0; 32]
+  shake256Secret(kbar, jin)                          // K-bar = J(z || ct)
+  var ek: Array<U8, 1184> = [0; 1184]
+  for (i in 0u64 until 1184u64) { ek[i] = declassify(dk[1152u64 + i]) }   // ek: public
+  var c2: Array<Secret<U8>, 1088> = [0; 1088]
+  pkeEncrypt(c2, ek, m, r)
+  var diff: Secret<U8> = 0u8
+  for (i in 0u64 until 1088u64) { diff = diff | (ct[i] ^ c2[i]) }
+  val mask = 0u8 -% ((diff | (0u8 -% diff)) >> 7)   // 0xFF iff ct != ct'
+  for (i in 0u64 until 32u64) { ss[i] = g[i] ^ (mask & (g[i] ^ kbar[i])) }
+}
