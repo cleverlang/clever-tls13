@@ -1,0 +1,27 @@
+package unit
+
+import tls13.{hmac, hkdfExtract, hkdfExpand, expandLabel, sha512Two, sha256Secret}
+
+// Test entry points over the tls13 package's internals, for the gate (tests/c/*.c): each
+// takes and returns plain bytes so the C tests can compare against published vectors.
+
+@noabort(strict)
+export fun unit_sha256(out: &mut Array<Secret<U8>, 32>, msg: &Bytes) { sha256Secret(out, msg) }
+
+@noabort(strict)
+export fun unit_sha512(out: &mut Array<Secret<U8>, 64>, a: &Bytes, b: &Bytes) { sha512Two(out, a, b) }
+
+@noabort(strict)
+export fun unit_hmac(out: &mut Array<Secret<U8>, 32>, key: &Bytes, msg: &Bytes) { hmac(out, key, msg) }
+
+@noabort(strict)
+export fun unit_hkdf_extract(prk: &mut Array<Secret<U8>, 32>, salt: &Bytes, ikm: &Bytes) { hkdfExtract(prk, salt, ikm) }
+
+// (the outputs: the first n bytes of a 255-byte secret buffer)
+@noabort(strict)
+export fun unit_hkdf_expand(out: &mut Array<Secret<U8>, 255>, n: U64, prk: &Bytes, info: &Bytes): Bool =
+  if (n > 255u64) { false } else { hkdfExpand(out.sub(0u64, n), prk, info) }
+
+@noabort(strict)
+export fun unit_expand_label(out: &mut Array<Secret<U8>, 255>, n: U64, secret: &Bytes, label: &Bytes, ctx: &Bytes): Bool =
+  if (n > 255u64) { false } else { expandLabel(out.sub(0u64, n), secret, label, ctx) }
