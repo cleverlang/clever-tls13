@@ -1,0 +1,30 @@
+[package]
+name = "rustls_shim"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "rustls (aws-lc-rs) benchmark shim (C ABI staticlib) and TCP interop peer for clever-tls13"
+
+# Standalone package: never part of an enclosing workspace.
+[workspace]
+
+[lib]
+name = "rustls_shim"
+path = "src/lib.rs"
+crate-type = ["staticlib"]
+
+[[bin]]
+name = "rustls_peer"
+path = "src/bin/rustls_peer.rs"
+
+[dependencies]
+# TLS 1.3 only is enforced at config time; default features (tls12, logging,
+# prefer-post-quantum) are off. aws_lc_rs is the crypto provider.
+rustls = { version = "=0.23.46", default-features = false, features = ["aws_lc_rs", "std"] }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+debug = false
