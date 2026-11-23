@@ -1,0 +1,112 @@
+package crypto
+
+// RFC 7693 BLAKE2s-256, unkeyed, with an eight-byte personalization.
+private const B2sIV: Array<U32, 8> =
+  [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19]
+
+private inline fun b2sGWords(a: Secret<U32>, b: Secret<U32>, c: Secret<U32>, d: Secret<U32>,
+  x: Secret<U32>, y: Secret<U32>): (Secret<U32>, Secret<U32>, Secret<U32>, Secret<U32>) {
+  val a1 = a +% b +% x
+  val d1 = rotr(d ^ a1, 16)
+  val c1 = c +% d1
+  val b1 = rotr(b ^ c1, 12)
+  val a2 = a1 +% b1 +% y
+  val d2 = rotr(d1 ^ a2, 8)
+  val c2 = c1 +% d2
+  val b2 = rotr(b1 ^ c2, 7)
+  (a2, b2, c2, d2)
+}
+
+private inline fun b2sG(v: &mut Array<Secret<U32>, 16>, a: U64, b: U64, c: U64, d: U64,
+  x: Secret<U32>, y: Secret<U32>) {
+  val (a2, b2, c2, d2) = b2sGWords(v[a], v[b], v[c], v[d], x, y)
+  v[a] = a2
+  v[b] = b2
+  v[c] = c2
+  v[d] = d2
+}
+
+private fun b2sBlock(h: &mut Array<Secret<U32>, 8>, block: &Array<Secret<U8>, 64>, end: U64,
+  last: Bool) {
+  var v: Array<Secret<U32>, 16> = [0u32; 16]
+  var m: Array<Secret<U32>, 16> = [0u32; 16]
+  for (i in 0u64 until 8u64) {
+    v[i] = h[i]
+    v[i + 8u64] = B2sIV[i]
+  }
+  for (i in 0u64 until 16u64) { m[i] = block.loadLe32(4u64 * i) }
+  v[12u64] = v[12u64] ^ end.truncU32()
+  v[13u64] = v[13u64] ^ (end >> 32).truncU32()
+  if (last) { v[14u64] = ~v[14u64] }
+  for (round in 0u64 until 10u64) {
+    val k = round * 16u64
+    for (i in 0u64 until 4u64) {
+      val at = k + 2u64 * i
+      b2sG(v, i, i + 4u64, i + 8u64, i + 12u64, m[SIGMA[at]], m[SIGMA[at + 1u64]])
+    }
+    for (i in 0u64 until 4u64) {
+      val at = k + 8u64 + 2u64 * i
+      b2sG(v, i, 4u64 + (i + 1u64) % 4u64, 8u64 + (i + 2u64) % 4u64,
+        12u64 + (i + 3u64) % 4u64, m[SIGMA[at]], m[SIGMA[at + 1u64]])
+    }
+  }
+  for (i in 0u64 until 8u64) { h[i] = h[i] ^ v[i] ^ v[i + 8u64] }
+}
+
+export fun blake2sPersonal256(msg: &Bytes, personal: &Bytes): Array<Secret<U8>, 32>
+  requires personal.len == 8u64
+{
+  var h: Array<Secret<U32>, 8> = [B2sIV[0], B2sIV[1], B2sIV[2], B2sIV[3],
+    B2sIV[4], B2sIV[5], B2sIV[6], B2sIV[7]]
+  h[0u64] = h[0u64] ^ 0x01010020u32
+  h[6u64] = h[6u64] ^ personal.loadLe32(0u64)
+  h[7u64] = h[7u64] ^ personal.loadLe32(4u64)
+  val full = if (msg.len == 0u64) { 0u64 } else { (msg.len - 1u64) / 64u64 }
+  var block: Array<Secret<U8>, 64> = [0u8; 64]
+  for (i in 0u64 until full) {
+    block.copyFrom(msg.sub(64u64 * i, 64u64))
+    b2sBlock(h, block, 64u64 * (i + 1u64), false)
+  }
+  val at = full * 64u64
+  for (i in 0u64 until 64u64) {
+    block[i] = if (i < msg.len - at) { msg[at + i] } else { 0u8 }
+  }
+  b2sBlock(h, block, msg.len, true)
+  var hash: Array<Secret<U8>, 32> = [0u8; 32]
+  for (i in 0u64 until 8u64) { hash.storeLe32(4u64 * i, h[i]) }
+  hash
+}
+
+// ---- laws ----------------------------------------------------------------------------
+
+// The final-block offset calculation never underflows and leaves 0 bytes for empty messages
+// and 1..64 bytes for non-empty messages.
+law blake2s_final_block_span(len: U64):
+  (if (len == 0u64) { 0u64 } else { ((len - 1u64) / 64u64) * 64u64 }) <= len &&
+    len - (if (len == 0u64) { 0u64 } else { ((len - 1u64) / 64u64) * 64u64 }) <= 64u64 &&
+    (len == 0u64 || len - ((len - 1u64) / 64u64) * 64u64 >= 1u64)
+  proof by bv
+
+// b2sGWords matches the RFC 7693 §3.1 quarter-round G (with rotations written as shift pairs).
+private fun b2sGMatchesSpec(a0: U32, b0: U32, c0: U32, d0: U32, x: U32, y: U32): Secret<Bool> {
+  val (ra, rb, rc, rd) = b2sGWords(a0, b0, c0, d0, x, y)
+  val a1 = a0 +% b0 +% x
+  val t1 = d0 ^ a1
+  val d1 = (t1 >> 16) | (t1 << 16)
+  val c1 = c0 +% d1
+  val t2 = b0 ^ c1
+  val b1 = (t2 >> 12) | (t2 << 20)
+  val a2 = a1 +% b1 +% y
+  val t3 = d1 ^ a2
+  val d2 = (t3 >> 8) | (t3 << 24)
+  val c2 = c1 +% d2
+  val t4 = b1 ^ c2
+  val b2 = (t4 >> 7) | (t4 << 25)
+  (ra == a2) & (rb == b2) & (rc == c2) & (rd == d2)
+}
+
+law blake2s_g_spec(a0: U32, b0: U32, c0: U32, d0: U32, x: U32, y: U32):
+  b2sGMatchesSpec(a0, b0, c0, d0, x, y)
+  proof by
+    simp
+    bv
