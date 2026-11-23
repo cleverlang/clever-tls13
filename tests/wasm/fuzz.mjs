@@ -66,12 +66,13 @@ for (const path of mods) {
   let p = Math.ceil(Number(ex.__heap_base.value) / 16) * 16;
   const at = {};
   for (const [k, size] of [["st", SL], ["wk", WL], ["ks", KL], ["in", 1 << 18], ["out", 1 << 16], ["app", 8192],
-    ["ent", 160], ["name", 16], ["anchor", 4096], ["cert", 4096], ["seed", 32]]) { at[k] = p; p = align(p + size + 16); }
+    ["ent", 160], ["name", 16], ["anchor", 4096], ["cert", 4096], ["seed", 32], ["key", 64]]) { at[k] = p; p = align(p + size + 16); }
   const need = Math.ceil(p / 65536) - mem.buffer.byteLength / 65536;
   if (need > 0) mem.grow(need);
   const u8 = () => new Uint8Array(mem.buffer);
   const put = (k, b) => u8().set(b, at[k]);
   put("name", Buffer.from("localhost")); put("seed", seed);
+  ex.tls13_server_key(at.key, at.seed);
   // each scenario's fresh target, kept as a snapshot of its three buffers
   const fresh = scenarios.map(([, client, cg, cs, sg, p256]) => {
     let r;
@@ -85,7 +86,7 @@ for (const path of mods) {
       put("ent", entS);
       const c = p256 ? certByP256 : cert;
       put("cert", c);
-      r = ex.tls13_server_new(at.st, BigInt(SL), at.wk, BigInt(WL), at.ks, at.ent, 160n, at.cert, BigInt(c.length), at.seed,
+      r = ex.tls13_server_new(at.st, BigInt(SL), at.wk, BigInt(WL), at.ks, at.ent, 160n, at.cert, BigInt(c.length), at.key,
         BigInt(sg));
     }
     if (r !== 0n) throw new Error(`${path}: cannot make a target (${r})`);

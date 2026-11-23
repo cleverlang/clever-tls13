@@ -17,6 +17,7 @@ static void fill(uint8_t *p, size_t n) { for (size_t i = 0; i < n; i++) p[i] = (
 
 static uint8_t *ca, *ca_p256, *srv_cert, *srv_by_p256, *seed;
 static size_t ca_n, ca_p256_n, srv_n, srv_by_p256_n, seed_n;
+static uint8_t skey[64];   /* tls13_server_key of the seed */
 
 /* bytes in flight one way, and what the receiver has read */
 typedef struct { uint8_t buf[1 << 18]; size_t n; uint8_t *sink; size_t got, cap; } wire;
@@ -69,7 +70,7 @@ static int handshake(conn *c, conn *s, const cfg *g) {
   uint8_t ent[160];
   reset_wires();
   fill(ent, 160);
-  uint64_t r = tls13_server_new(s->st, s->sl, s->wk, s->wl, s->ks, ent, 160, g->cert, g->cert_n, seed, g->sgroups);
+  uint64_t r = tls13_server_new(s->st, s->sl, s->wk, s->wl, s->ks, ent, 160, g->cert, g->cert_n, skey, g->sgroups);
   if (r) { fprintf(stderr, "server_new %llx\n", (unsigned long long)r); return -1; }
   fill(ent, 160);
   r = tls13_client_new(c->st, c->sl, c->wk, c->wl, c->ks, ent, 160, (const uint8_t *)g->name, strlen(g->name),
@@ -155,6 +156,7 @@ int main(int argc, char **argv) {
   snprintf(p, sizeof p, "%s/ed25519.der", argv[1]); srv_cert = read_file(p, &srv_n);
   snprintf(p, sizeof p, "%s/ed25519-by-p256.der", argv[1]); srv_by_p256 = read_file(p, &srv_by_p256_n);
   snprintf(p, sizeof p, "%s/ed25519.seed", argv[1]); seed = read_file(p, &seed_n);
+  tls13_server_key(skey, seed);
 
   cfg base = {3, 3, 3, ca, ca_n, srv_cert, srv_n, "localhost", 0};
   cfg g;
@@ -197,7 +199,9 @@ int main(int argc, char **argv) {
     CHECK(tls13_client_new(c.st, c.sl, c.wk, c.wl, c.ks, ent, 160, NULL, 0, ca, ca_n, 1, 2, 0) >= TLS13_ERR, "shares outside groups");
     CHECK(tls13_client_new(c.st, c.sl, c.wk, c.wl, c.ks, ent, 160, NULL, 0, ca, 10, 3, 3, 0) >= TLS13_ERR, "bad anchor");
     CHECK(conn_status(&c) >= TLS13_ERR && conn_feed(&c, ent, 10) >= TLS13_ERR, "not a connection");
-    CHECK(tls13_server_new(c.st, c.sl, c.wk, c.wl, c.ks, ent, 160, ca, ca_n, seed, 3) >= TLS13_ERR, "server key mismatch");
+    CHECK(tls13_server_new(c.st, c.sl, c.wk, c.wl, c.ks, ent, 160, ca, ca_n, skey, 3) >= TLS13_ERR, "certificate of another key");
+    { uint8_t k2[64]; memcpy(k2, skey, 64); k2[40] ^= 1;
+      CHECK(tls13_server_new(c.st, c.sl, c.wk, c.wl, c.ks, ent, 160, srv_cert, srv_n, k2, 3) >= TLS13_ERR, "key not the certificate's"); }
     CHECK(tls13_client_new(c.st, c.sl, c.wk, c.wl, c.ks, ent, 160, NULL, 0, ca, ca_n, 3, 3, 0) == 0, "client ok");
     CHECK(conn_write(&c, ent, 1) >= TLS13_ERR && conn_key_update(&c, 0) >= TLS13_ERR, "write before handshake");
     conn_free(&c);

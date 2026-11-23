@@ -29,6 +29,7 @@ static uint64_t below(uint64_t n) { return n ? rnd() % n : 0; }
 
 static uint8_t *ca, *ca_p256, *srv_cert, *srv_by_p256, *seed;
 static size_t ca_n, ca_p256_n, srv_n, srv_by_p256_n, seed_n;
+static uint8_t skey[64];
 
 /* ---- scenarios ---- */
 
@@ -55,7 +56,7 @@ static void make_target(const scenario *sc, conn *t) {
                          sc->cgroups | sc->cshares, sc->cshares, 0);
   else
     r = tls13_server_new(t->st, t->sl, t->wk, t->wl, t->ks, ent_s, 160, sc->p256_chain ? srv_by_p256 : srv_cert,
-                         sc->p256_chain ? srv_by_p256_n : srv_n, seed, sc->sgroups);
+                         sc->p256_chain ? srv_by_p256_n : srv_n, skey, sc->sgroups);
   if (r) { fprintf(stderr, "fuzz: cannot make the target of %s\n", sc->name); exit(2); }
 }
 
@@ -339,6 +340,7 @@ int main(int argc, char **argv) {
   snprintf(path, sizeof path, "%s/ed25519.der", dir); srv_cert = read_file(path, &srv_n);
   snprintf(path, sizeof path, "%s/ed25519-by-p256.der", dir); srv_by_p256 = read_file(path, &srv_by_p256_n);
   snprintf(path, sizeof path, "%s/ed25519.seed", dir); seed = read_file(path, &seed_n);
+  tls13_server_key(skey, seed);
   for (int i = 0; i < 160; i++) { ent_c[i] = (uint8_t)(i * 7 + 1); ent_s[i] = (uint8_t)(i * 13 + 5); }
 
   static scenario sc[] = {

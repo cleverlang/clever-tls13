@@ -8,6 +8,11 @@ package tls13
 // Derive-Secret(HKDF-Extract(0, 0^32), "derived", ""): the early secret has no input
 // without a PSK, so this salt of the handshake secret is a constant (RFC 8448 §3)
 private const DERIVED0: Array<U8, 32> = [0x6fu8, 0x26u8, 0x15u8, 0xa1u8, 0x08u8, 0xc7u8, 0x02u8, 0xc5u8, 0x67u8, 0x8fu8, 0x54u8, 0xfcu8, 0x9du8, 0xbau8, 0xb6u8, 0x97u8, 0x16u8, 0xc0u8, 0x76u8, 0x18u8, 0x9cu8, 0x48u8, 0x25u8, 0x0cu8, 0xebu8, 0xeau8, 0xc3u8, 0x57u8, 0x6cu8, 0x36u8, 0x11u8, 0xbau8]
+// HMAC's key for DERIVED0 as salt: the SHA-256 states after DERIVED0 ^ ipad and ^ opad
+// (constants like DERIVED0 itself; the RFC 8448 tests check the handshake secrets made
+// with them)
+private const DERIVED0_INNER: Array<U32, 8> = [0x8b35051cu32, 0x8324ce6fu32, 0xd35fd442u32, 0x05006b0bu32, 0x11f653deu32, 0x87170024u32, 0x53923a72u32, 0x1a2e89f5u32]
+private const DERIVED0_OUTER: Array<U32, 8> = [0x22b91d2fu32, 0xa7f9ba55u32, 0xba705a48u32, 0xa6bef047u32, 0xf5ba9b91u32, 0xc425b796u32, 0xdb8072a6u32, 0x9037dbc2u32]
 // SHA-256 of the empty string
 private const EMPTY_HASH: Array<U8, 32> = [0xe3u8, 0xb0u8, 0xc4u8, 0x42u8, 0x98u8, 0xfcu8, 0x1cu8, 0x14u8, 0x9au8, 0xfbu8, 0xf4u8, 0xc8u8, 0x99u8, 0x6fu8, 0xb9u8, 0x24u8, 0x27u8, 0xaeu8, 0x41u8, 0xe4u8, 0x64u8, 0x9bu8, 0x93u8, 0x4cu8, 0xa4u8, 0x95u8, 0x99u8, 0x1bu8, 0x78u8, 0x52u8, 0xb8u8, 0x55u8]
 // SHA-256("HelloRetryRequest"), the random of a HelloRetryRequest (§4.1.3)
@@ -87,15 +92,19 @@ fun keyHandshake(st: &Bytes, ks: &mut Array<Secret<U8>, 3072>): Bool {
   var shared: Array<Secret<U8>, 64> = [0; 64]
   for (i in 0u64 until 64u64) { shared[i] = if (KS_SHARED +% i < 3072u64) { ks[KS_SHARED +% i] } else { 0u8 } }
   var hs: Array<Secret<U8>, 32> = [0; 32]
-  hkdfExtract(hs, DERIVED0, shared.sub(0u64, n))
+  val salt = HmacKey([DERIVED0_INNER[0], DERIVED0_INNER[1], DERIVED0_INNER[2], DERIVED0_INNER[3], DERIVED0_INNER[4],
+    DERIVED0_INNER[5], DERIVED0_INNER[6], DERIVED0_INNER[7]], [DERIVED0_OUTER[0], DERIVED0_OUTER[1], DERIVED0_OUTER[2],
+    DERIVED0_OUTER[3], DERIVED0_OUTER[4], DERIVED0_OUTER[5], DERIVED0_OUTER[6], DERIVED0_OUTER[7]])
+  hmacWith(hs, salt, shared.sub(0u64, n))           // HKDF-Extract(DERIVED0, shared)
   var h: Array<U8, 32> = [0; 32]
   thHash(h, st)
+  val hk = hmacKey(hs)
   var t: Array<Secret<U8>, 32> = [0; 32]
-  if (!deriveSecret(t, hs, L_C_HS, h)) { return false }
+  if (!deriveSecretWith(t, hk, L_C_HS, h)) { return false }
   ksPut(ks, KS_C_HS, t)
-  if (!deriveSecret(t, hs, L_S_HS, h)) { return false }
+  if (!deriveSecretWith(t, hk, L_S_HS, h)) { return false }
   ksPut(ks, KS_S_HS, t)
-  if (!deriveSecret(t, hs, L_DERIVED, EMPTY_HASH)) { return false }
+  if (!deriveSecretWith(t, hk, L_DERIVED, EMPTY_HASH)) { return false }
   val zero: Array<U8, 32> = [0; 32]
   var ms: Array<Secret<U8>, 32> = [0; 32]
   hkdfExtract(ms, t, zero)
@@ -112,10 +121,11 @@ fun keyApplication(st: &Bytes, ks: &mut Array<Secret<U8>, 3072>): Bool {
   ksGet(ms, ks, KS_MASTER)
   var h: Array<U8, 32> = [0; 32]
   thHash(h, st)
+  val mk = hmacKey(ms)
   var t: Array<Secret<U8>, 32> = [0; 32]
-  if (!deriveSecret(t, ms, L_C_AP, h)) { return false }
+  if (!deriveSecretWith(t, mk, L_C_AP, h)) { return false }
   ksPut(ks, KS_C_AP, t)
-  if (!deriveSecret(t, ms, L_S_AP, h)) { return false }
+  if (!deriveSecretWith(t, mk, L_S_AP, h)) { return false }
   ksPut(ks, KS_S_AP, t)
   true
 }

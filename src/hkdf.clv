@@ -72,6 +72,13 @@ const INFO_MAX: U64 = 514u64
 fun hkdfExpand(out: &mut Slice<Secret<U8>>, prk: &Slice<Secret<U8>>, info: &Slice<Secret<U8>>): Bool {
   if (info.len > INFO_MAX || out.len > 255u64 * HASH_LEN) { return false }
   val k = hmacKey(prk)
+  hkdfExpandWith(out, k, info)
+}
+
+// HKDF-Expand with the PRK's HMAC key already made (one secret, several expansions: the
+// key and the IV of a traffic secret, the secrets derived from one)
+fun hkdfExpandWith(out: &mut Slice<Secret<U8>>, k: &HmacKey, info: &Slice<Secret<U8>>): Bool {
+  if (info.len > INFO_MAX || out.len > 255u64 * HASH_LEN) { return false }
   // msg = T(i-1) || info || i; T(0) is empty
   var msg: Array<Secret<U8>, 547> = [0; 547]
   var t: Array<Secret<U8>, 32> = [0; 32]
@@ -100,6 +107,13 @@ fun hkdfExpand(out: &mut Slice<Secret<U8>>, prk: &Slice<Secret<U8>>, info: &Slic
 // "tls13 " + label || opaque context<0..255>. False when label or context is too long.
 fun expandLabel(out: &mut Slice<Secret<U8>>, secret: &Slice<Secret<U8>>, label: &Slice<U8>, ctx: &Slice<U8>): Bool {
   if (label.len > 249u64 || ctx.len > 255u64 || out.len > 255u64) { return false }
+  val k = hmacKey(secret)
+  expandLabelWith(out, k, label, ctx)
+}
+
+// HKDF-Expand-Label with the secret's HMAC key already made
+fun expandLabelWith(out: &mut Slice<Secret<U8>>, k: &HmacKey, label: &Slice<U8>, ctx: &Slice<U8>): Bool {
+  if (label.len > 249u64 || ctx.len > 255u64 || out.len > 255u64) { return false }
   var info: Array<Secret<U8>, 514> = [0; 514]
   info[0] = (out.len >> 8).truncU8()
   info[1] = out.len.truncU8()
@@ -110,10 +124,13 @@ fun expandLabel(out: &mut Slice<Secret<U8>>, secret: &Slice<Secret<U8>>, label: 
   if (c < 514u64) { info[c] = ctx.len.truncU8() }
   for (j in 0u64 until ctx.len) { if (c + 1u64 + j < 514u64) { info[c + 1u64 + j] = ctx[j] } }
   val n = c + 1u64 + ctx.len
-  hkdfExpand(out, secret, info.sub(0u64, if (n <= 514u64) { n } else { 514u64 }))
+  hkdfExpandWith(out, k, info.sub(0u64, if (n <= 514u64) { n } else { 514u64 }))
 }
 
 // Derive-Secret(secret, label, messages) = HKDF-Expand-Label(secret, label,
 // Transcript-Hash(messages), 32); the caller passes the transcript hash.
 fun deriveSecret(out: &mut Array<Secret<U8>, 32>, secret: &Slice<Secret<U8>>, label: &Slice<U8>, hash: &Slice<U8>): Bool =
   expandLabel(out.sub(0u64, 32u64), secret, label, hash)
+
+fun deriveSecretWith(out: &mut Array<Secret<U8>, 32>, k: &HmacKey, label: &Slice<U8>, hash: &Slice<U8>): Bool =
+  expandLabelWith(out.sub(0u64, 32u64), k, label, hash)

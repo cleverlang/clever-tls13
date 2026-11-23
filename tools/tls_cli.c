@@ -188,7 +188,9 @@ int main(int argc, char **argv) {
   size_t cn, sn;
   uint8_t *cd = read_file(cert, &cn), *sd = read_file(seedp, &sn);
   if (sn != 32) { fprintf(stderr, "tls_cli server: the seed must be 32 bytes\n"); return 2; }
-  uint64_t r = tls13_server_new(c.st, c.sl, c.wk, c.wl, c.ks, ent, sizeof ent, cd, cn, sd, groups);
+  uint8_t key[64];
+  tls13_server_key(key, sd);
+  uint64_t r = tls13_server_new(c.st, c.sl, c.wk, c.wl, c.ks, ent, sizeof ent, cd, cn, key, groups);
   if (r) { fprintf(stderr, "tls_cli server: server_new %llx\n", (unsigned long long)r); return 1; }
   int ls = socket(AF_INET, SOCK_STREAM, 0);
   setsockopt(ls, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);

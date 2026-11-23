@@ -4,8 +4,10 @@
  *
  *   ChaCha20-Poly1305 (aead.clv)    RFC 8439 §2.8.2; EVP at every length 0..1100 and at
  *                                   record sizes; every one-bit tag or ciphertext flip
- *                                   on short messages is rejected
+ *                                   on short messages, and a random one on longer ones, is
+ *                                   rejected with the output cleared
  *   inner plaintext scan (record)   a model, on random contents and padding
+ *   X25519 public keys (edbase.clv) RFC 7748 §6.1; crypto's ladder on random keys
  *   Ed25519 signing (sign.clv)      RFC 8032 §7.1 tests 1-3; EVP signatures of random
  *                                   keys and messages are byte-identical
  *   Ed25519 verification            the same signatures accepted, every flipped one
@@ -59,6 +61,9 @@ static int evp_seal(uint8_t *ct, uint8_t tag[16], const uint8_t key[32], const u
   return ok;
 }
 
+static const uint8_t zero64[64];
+static uint8_t zbig[16384 + 300];
+
 static void test_aead(int rounds) {
   uint8_t key[32], nonce[12], aad[12], tag[16], tag2[16];
   for (int i = 0; i < 32; i++) key[i] = (uint8_t)(0x80 + i);
@@ -92,12 +97,22 @@ static void test_aead(int rounds) {
       CHECK(memcmp(bct, bct2, l) == 0 && memcmp(tag, tag2, 16) == 0, "aead: seal == EVP at %zu", l);
       CHECK(unit_aead_open(bpt, l, tag, key, nonce, aad, al, bct, l) && memcmp(bpt, big, l) == 0,
             "aead: open at %zu", l);
+      if (l > 64) {
+        /* one flipped bit anywhere: refused, and the output left all zeros */
+        memcpy(bct2, bct, l);
+        size_t b = rnd() % ((l + 16) * 8);
+        uint8_t t2[16]; memcpy(t2, tag, 16);
+        if (b < l * 8) bct2[b / 8] ^= (uint8_t)(1 << (b % 8)); else t2[(b - l * 8) / 8] ^= (uint8_t)(1 << (b % 8));
+        memset(bpt, 0xAA, l);
+        CHECK(!unit_aead_open(bpt, l, t2, key, nonce, aad, al, bct2, l) && memcmp(bpt, zbig, l) == 0,
+              "aead: flipped bit %zu of %zu accepted or plaintext left", b, l);
+      }
       if (l <= 64 && r == 0) {
         for (size_t b = 0; b < (l + 16) * 8; b++) {
           uint8_t t2[16]; memcpy(t2, tag, 16); memcpy(bct2, bct, l);
           if (b < l * 8) bct2[b / 8] ^= (uint8_t)(1 << (b % 8)); else t2[(b - l * 8) / 8] ^= (uint8_t)(1 << (b % 8));
           memset(bpt, 0xAA, l + 1);
-          CHECK(!unit_aead_open(bpt, l, t2, key, nonce, aad, al, bct2, l) && (l == 0 || bpt[0] == 0xAA),
+          CHECK(!unit_aead_open(bpt, l, t2, key, nonce, aad, al, bct2, l) && !memchr(bpt, 0xAA, l) && (l == 0 || !memcmp(bpt, zero64, l)),
                 "aead: flipped bit %zu of %zu accepted or output written", b, l);
         }
       }
@@ -160,6 +175,28 @@ static void test_ed25519(int rounds) {
     uint8_t bad[64]; memcpy(bad, sig, 64); bad[rnd() % 64] ^= (uint8_t)(1 << (rnd() % 8));
     CHECK(!unit_ed_verify(pk, bad, msg, ml), "ed25519: flipped signature accepted");
     if (ml) { msg[rnd() % ml] ^= 1; CHECK(!unit_ed_verify(pk, sig, msg, ml), "ed25519: changed message accepted"); }
+  }
+}
+
+/* ---- X25519 public keys: the comb against crypto's ladder and the RFC 7748 vectors ---- */
+
+static void test_x25519_base(int rounds) {
+  static const char *v[][2] = {   /* RFC 7748 §6.1: Alice's and Bob's private and public keys */
+    {"77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a", "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a"},
+    {"5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb", "de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f"},
+  };
+  for (int i = 0; i < 2; i++) {
+    uint8_t k[32], want[32], got[32];
+    unhex(k, v[i][0]); unhex(want, v[i][1]);
+    unit_x25519_base(got, k);
+    CHECK(memcmp(got, want, 32) == 0, "x25519 base: RFC 7748 key %d", i);
+  }
+  for (int r = 0; r < rounds * 300; r++) {
+    uint8_t k[32], a[32], b[32];
+    fill(k, 32);
+    unit_x25519_base(a, k);
+    ref_x25519_base(b, k);
+    CHECK(memcmp(a, b, 32) == 0, "x25519 base: comb == ladder");
   }
 }
 
@@ -238,6 +275,7 @@ int main(int argc, char **argv) {
   test_aead(rounds);
   test_inner(rounds);
   test_ed25519(rounds);
+  test_x25519_base(rounds);
   test_p256(rounds);
   test_mlkem(rounds);
   test_hashes(rounds);

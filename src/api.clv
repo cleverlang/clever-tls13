@@ -87,29 +87,43 @@ export fun tls13_client_new(st: &mut Bytes, wk: &mut Bytes, ks: &mut Array<Secre
   0u64
 }
 
+// The server's signing key for tls13_server_new, from its 32-byte Ed25519 private seed (RFC
+// 8032): key = seed || public key (64 bytes, secret; libsodium's layout). Made once per key,
+// as a TLS library loads its key once per configuration: it costs a scalar multiplication,
+// which tls13_server_new then does not repeat.
+@noabort(strict)
+export fun tls13_server_key(key: &mut Array<Secret<U8>, 64>, seed: &Array<Secret<U8>, 32>) {
+  var pk: Array<U8, 32> = [0; 32]
+  ed25519PublicKey(pk, seed)
+  for (i in 0u64 until 32u64) {
+    key[i] = seed[i]
+    key[32u64 + i] = pk[i]
+  }
+}
+
 // A server. entropy: ENTROPY_LEN random bytes. cert: its certificate (DER) with an Ed25519
-// key; seed: that key's 32-byte private seed (RFC 8032). groups: those it accepts (1
-// X25519, 2 X25519MLKEM768, 3 both); it takes the client's first share in an accepted
-// group, else asks (HelloRetryRequest) for the client's first accepted group. 0, or an
-// error.
+// key; key: that key from tls13_server_key (the certificate must hold its public half).
+// groups: those it accepts (1 X25519, 2 X25519MLKEM768, 3 both); it takes the client's first
+// share in an accepted group, else asks (HelloRetryRequest) for the client's first accepted
+// group. 0, or an error.
 @noabort(strict)
 export fun tls13_server_new(st: &mut Bytes, wk: &mut Bytes, ks: &mut Array<Secret<U8>, 3072>, entropy: &Bytes,
-  cert: &Bytes, seed: &Array<Secret<U8>, 32>, groups: U64): U64 {
+  cert: &Bytes, key: &Array<Secret<U8>, 64>, groups: U64): U64 {
   if (!sized(st, wk) || entropy.len < ENTROPY_LEN || cert.len == 0u64 || cert.len > CERT_MAX) { return TLS13_ERR_ARG }
   if (groups == 0u64 || groups > 3u64) { return TLS13_ERR_ARG }
   reset(st, ks, entropy, ROLE_SERVER)
   copyIn(st, ST_CERT, cert, 0u64, cert.len)
   stSet(st, ST_CERT_LEN, cert.len)
-  // the certificate's key must be the seed's
-  val c = certParse(st, ST_CERT, cert.len)
+  // the certificate's key must be the key's public half (public: it is in the certificate)
   var pk: Array<U8, 32> = [0; 32]
-  ed25519PublicKey(pk, seed)
+  for (i in 0u64 until 32u64) { pk[i] = declassify(key[32u64 + i]) }
+  val c = certParse(st, ST_CERT, cert.len)
   if (!c.ok || c.keyAlg != KEY_ED25519 || !bytesEq(st, c.keyAt, pk, 0u64, 32u64)) {
     stSet(st, ST_MAGIC, 0u64)
     return TLS13_ERR_CERT
   }
   for (i in 0u64 until 32u64) {
-    ks[KS_SIGN +% i] = seed[i]
+    ks[KS_SIGN +% i] = key[i]
     wr8(st, ST_SIGN_PUB +% i, pk[i].toU64())
     wr8(st, ST_SRANDOM +% i, declassify(ks[KS_ENTROPY +% i]).toU64())
     ks[KS_X25519 +% i] = ks[KS_ENTROPY +% 64u64 +% i]

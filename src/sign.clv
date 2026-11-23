@@ -1,29 +1,18 @@
 package tls13
 
-import crypto.{edMulSecret, P3Secret, scReduceSecret, scAddSecret, scCondSubLSecret, feInvertSecret,
+import crypto.{scReduceSecret, scAddSecret, scCondSubLSecret, feInvertSecret,
   feMulSecret, feToBytesSecret}
 
 // Ed25519 signing (RFC 8032 §5.1.5, §5.1.6) for the server's CertificateVerify. The seed,
 // its hash, the clamped scalar s, the prefix, the nonce r and the product k s are
 // `Secret<..>`; the points [s]B (the public key) and [r]B (R) are declassified once
 // encoded, as is S = r + k s mod L, all three being published. The scalar multiplications
-// are crypto's constant-time `edMulSecret` (complete twisted Edwards additions, 4-bit
-// windows read by a full scan of the table); SHA-512 over the secrets is sha2.clv's.
-
-private const BX: Array<U64, 5> = [0x62d608f25d51au64, 0x412a4b4f6592au64, 0x75b7171a4b31du64,
-  0x1ff60527118feu64, 0x216936d3cd6e5u64]
-private const BY: Array<U64, 5> = [0x6666666666658u64, 0x4ccccccccccccu64, 0x1999999999999u64,
-  0x3333333333333u64, 0x6666666666666u64]
-private const BT: Array<U64, 5> = [0x68ab3a5b7dda3u64, 0xeea2a5eadbbu64, 0x2af8df483c27eu64,
-  0x332b375274732u64, 0x67875f0fd78b7u64]
-
-// B, the base point, in extended coordinates (x, y, 1, x y)
-private fun basePoint(): P3Secret = P3Secret([BX[0], BX[1], BX[2], BX[3], BX[4]],
-  [BY[0], BY[1], BY[2], BY[3], BY[4]], [1u64, 0u64, 0u64, 0u64, 0u64], [BT[0], BT[1], BT[2], BT[3], BT[4]])
+// are edbase.clv's fixed-base comb (constant time: every table entry of a digit's row is
+// read, the digit's sign applied by selects); SHA-512 over the secrets is sha2.clv's.
 
 // the encoding of [k]B (RFC 8032 §5.1.2), declassified: it is published
 private fun encodeMulB(out: &mut Array<U8, 32>, k: Array<Secret<U64>, 4>) {
-  val p = edMulSecret(basePoint(), k)
+  val p = edMulBase(k)
   val zi = feInvertSecret(p.z)
   var xb: Array<Secret<U8>, 32> = [0; 32]
   var yb: Array<Secret<U8>, 32> = [0; 32]

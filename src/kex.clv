@@ -1,6 +1,6 @@
 package tls13
 
-import crypto.{x25519, x25519_base, mlkem768CheckEk}
+import crypto.{x25519, mlkem768CheckEk}
 
 // The key exchange (RFC 8446 §4.2.8, §7.4) for X25519 (0x001d) and X25519MLKEM768
 // (0x11ec, draft-ietf-tls-ecdhe-mlkem): the client's share is the ML-KEM-768
@@ -44,7 +44,7 @@ fun kexClientX25519(st: &mut Bytes, ks: &Array<Secret<U8>, 3072>) {
   var priv: Array<Secret<U8>, 32> = [0; 32]
   ks32(priv, ks, KS_X25519)
   var pub: Array<U8, 32> = [0; 32]
-  x25519_base(pub, priv)
+  x25519Base(pub, priv)
   for (i in 0u64 until 32u64) { wr8(st, ST_KS_PUB +% EK_LEN +% i, pub[i].toU64()) }
 }
 
@@ -89,7 +89,7 @@ fun kexServer(st: &mut Bytes, ks: &mut Array<Secret<U8>, 3072>, group: U64, at: 
   var priv: Array<Secret<U8>, 32> = [0; 32]
   ks32(priv, ks, KS_X25519)
   var pub: Array<U8, 32> = [0; 32]
-  x25519_base(pub, priv)
+  x25519Base(pub, priv)
   if (group == GROUP_X25519) {
     if (n != 32u64) { return A_ILLEGAL_PARAMETER }
     if (!x25519Shared(st, ks, at, KS_SHARED)) { return A_ILLEGAL_PARAMETER }

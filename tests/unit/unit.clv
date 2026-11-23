@@ -5,7 +5,8 @@ import tls13.{hmac, hkdfExtract, hkdfExpand, expandLabel, sha512Two, sha256Secre
   mlkemDecaps, thInit, thUpdate, thFinal, sha256Pub, sha512Pub}
 import tls13.{thReset, thAddWk, thHrrRestart, thHash, keyHandshake, keyApplication, finishedMac, installKeys,
   stSet, ST_SHARED_LEN, ST_SIZE, KS_SHARED, KS_C_HS, KS_S_HS, KS_MASTER, KS_C_AP, KS_S_AP, KS_W_KEY, KS_W_IV}
-import crypto.{mlkem768Keygen, mlkem768Encaps, mlkem768Decaps}
+import tls13.{x25519Base}
+import crypto.{mlkem768Keygen, mlkem768Encaps, mlkem768Decaps, x25519_base}
 
 // Test entry points over the tls13 package's internals, for the gate (tests/c/*.c): each
 // takes and returns plain bytes so the C tests can compare against published vectors.
@@ -146,3 +147,9 @@ export fun unit_schedule(out: &mut Array<Secret<U8>, 272>, st: &mut Bytes, msgs:
   }
   true
 }
+
+// X25519 public keys: the package's fixed-base comb, and crypto's ladder (the reference)
+@noabort(strict)
+export fun unit_x25519_base(own: &mut Array<U8, 32>, k: &Array<Secret<U8>, 32>) { x25519Base(own, k) }
+@noabort(strict)
+export fun ref_x25519_base(ref: &mut Array<U8, 32>, k: &Array<Secret<U8>, 32>) { x25519_base(ref, k) }

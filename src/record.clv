@@ -63,8 +63,9 @@ fun installKeys(ks: &mut Array<Secret<U8>, 3072>, sec: U64, key: U64, iv: U64): 
   var k: Array<Secret<U8>, 32> = [0; 32]
   var v: Array<Secret<U8>, 12> = [0; 12]
   val empty: Array<U8, 0> = []
-  if (!expandLabel(k, s, L_KEY, empty)) { return false }
-  if (!expandLabel(v, s, L_IV, empty)) { return false }
+  val hk = hmacKey(s)
+  if (!expandLabelWith(k, hk, L_KEY, empty)) { return false }
+  if (!expandLabelWith(v, hk, L_IV, empty)) { return false }
   ks.sub(key, 32u64).copyFrom(k)
   ks.sub(iv, 12u64).copyFrom(v)
   true
