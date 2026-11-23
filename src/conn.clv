@@ -1,0 +1,228 @@
+package tls13
+
+// A connection's byte streams: records in (reassembled in st[ST_IN, ..), opened into the
+// work buffer, handshake messages reassembled in st[ST_HS, ..)), records out
+// (st[ST_OUT, ..)), application data, alerts, closure. Sans-I/O: the caller moves the
+// bytes. The checks of RFC 8446 §5: the record length limits, protected records of outer
+// type application_data only, ChangeCipherSpec only as the single byte 1 unprotected and
+// during the handshake, no record type interleaved into a fragmented handshake message,
+// no handshake message across a key change, no zero-length handshake or alert record,
+// alerts of exactly two bytes.
+
+// The output buffer must have this much room before more input is taken (the largest
+// flight a message can trigger, the server's, is under 16.5 KiB)
+const OUT_ROOM: U64 = 20480u64
+
+// A fatal alert: sent once, and the connection is done
+fun fail(st: &mut Bytes, wk: &mut Bytes, ks: &Array<Secret<U8>, 3072>, alert: U64) {
+  if (hasFlag(st, F_FAILED)) { return }
+  setFlag(st, F_FAILED)
+  stSet(st, ST_ALERT, alert & 255u64)
+  wr8(wk, WK_MSG, 2u64)
+  wr8(wk, WK_MSG +% 1u64, alert & 255u64)
+  sealRecord(st, wk, ks, WK_MSG, 2u64, CT_ALERT)
+}
+
+// The complete handshake messages in st[ST_HS, +HS_LEN); OK or an alert
+private fun processHandshake(st: &mut Bytes, wk: &mut Bytes, ks: &mut Array<Secret<U8>, 3072>): U64 {
+  var guard = 0u64
+  while (guard < 4096u64) decreases (4096u64 - guard) {
+    guard = guard +% 1u64
+    val have = stGet(st, ST_HS_LEN)
+    if (have < 4u64) { return OK }
+    val ml = rd24(st, ST_HS +% 1u64)
+    if (ml > MSG_MAX -% 4u64) { return A_ILLEGAL_PARAMETER }
+    if (have < ml +% 4u64) { return OK }
+    val r = handleMessage(st, wk, ks, ST_HS, ml)
+    if (r != OK && r != OK_BOUNDARY) { return r }
+    val rest = have -% ml -% 4u64
+    moveWithin(st, ST_HS, ST_HS +% ml +% 4u64, rest)
+    stSet(st, ST_HS_LEN, rest)
+    if (r == OK_BOUNDARY && rest != 0u64) { return A_UNEXPECTED_MESSAGE }
+    if (hasFlag(st, F_FAILED)) { return OK }
+  }
+  OK
+}
+
+// The record in st[ST_IN, +5 + len); OK or an alert
+private fun processRecord(st: &mut Bytes, wk: &mut Bytes, ks: &mut Array<Secret<U8>, 3072>, len: U64): U64 {
+  val outer = rd8(st, ST_IN)
+  val done = hasFlag(st, F_HS_DONE)
+  val phase = stGet(st, ST_PHASE)
+  // ChangeCipherSpec: dropped during the handshake (after the first ClientHello)
+  if (outer == CT_CCS) {
+    if (done || phase == P_S_WAIT_CH) { return A_UNEXPECTED_MESSAGE }
+    if (len != 1u64 || rd8(st, ST_IN +% REC_HDR) != 1u64) { return A_UNEXPECTED_MESSAGE }
+    if (stGet(st, ST_HS_LEN) != 0u64) { return A_UNEXPECTED_MESSAGE }
+    stSet(st, ST_CCS_COUNT, stGet(st, ST_CCS_COUNT) +% 1u64)
+    return OK
+  }
+  var ct = 0u64
+  var n = 0u64
+  val plainAlert = outer == CT_ALERT && !done
+  if (stGet(st, ST_REPOCH) == EPOCH_PLAIN || plainAlert) {
+    if (outer != CT_HS && outer != CT_ALERT) { return A_UNEXPECTED_MESSAGE }
+    if (len > MAX_PLAIN) { return A_RECORD_OVERFLOW }
+    if (!copyIn(wk, WK_PT, st, ST_IN +% REC_HDR, len)) { return A_INTERNAL_ERROR }
+    ct = outer
+    n = len
+  } else {
+    if (outer != CT_APP) { return A_UNEXPECTED_MESSAGE }
+    val r = openRecord(st, wk, ks, len)
+    if (r == OPEN_BAD_MAC) {
+      // a server that refused early data skips what it cannot open (§4.2.10)
+      val skip = stGet(st, ST_SKIP_EARLY)
+      if (skip >= len +% REC_HDR && stGet(st, ST_PHASE) == P_S_WAIT_FIN) {
+        stSet(st, ST_SKIP_EARLY, skip -% len -% REC_HDR)
+        return OK
+      }
+      return A_BAD_RECORD_MAC
+    }
+    if (r == OPEN_EMPTY) { return A_UNEXPECTED_MESSAGE }
+    if (r == OPEN_OVERFLOW) { return A_RECORD_OVERFLOW }
+    if (r == OPEN_SEQ) { return A_INTERNAL_ERROR }
+    stSet(st, ST_SKIP_EARLY, 0u64)
+    ct = r & 255u64
+    n = r >> 8
+  }
+  if (stGet(st, ST_HS_LEN) != 0u64 && ct != CT_HS) { return A_UNEXPECTED_MESSAGE }
+  if (ct == CT_HS) {
+    if (n == 0u64) { return A_UNEXPECTED_MESSAGE }
+    val have = stGet(st, ST_HS_LEN)
+    if (have > HS_MAX || n > HS_MAX - have) { return A_ILLEGAL_PARAMETER }
+    if (!copyIn(st, ST_HS +% have, wk, WK_PT, n)) { return A_INTERNAL_ERROR }
+    stSet(st, ST_HS_LEN, have +% n)
+    return processHandshake(st, wk, ks)
+  }
+  if (ct == CT_ALERT) {
+    if (n != 2u64) { return A_DECODE_ERROR }
+    val desc = rd8(wk, WK_PT +% 1u64)
+    if (desc == A_CLOSE_NOTIFY) {
+      setFlag(st, F_CLOSED_RECV)
+      return OK
+    }
+    if (desc == A_USER_CANCELED) { return OK }
+    setFlag(st, F_FAILED)
+    stSet(st, ST_ALERT, 256u64 | desc)                          // received: 256 + description
+    return OK
+  }
+  if (ct == CT_APP) {
+    if (stGet(st, ST_REPOCH) != EPOCH_AP) { return A_UNEXPECTED_MESSAGE }
+    stSet(st, ST_KU_COUNT, 0u64)
+    stSet(st, ST_APP_POS, 0u64)
+    stSet(st, ST_APP_LEN, n)
+    return OK
+  }
+  A_UNEXPECTED_MESSAGE
+}
+
+// Takes bytes of the peer's stream: whole records are processed as they complete. Stops
+// early, with input left, when application data waits to be read, when the output needs
+// draining, or when the connection is closed or failed. The bytes taken.
+fun connFeed(st: &mut Bytes, wk: &mut Bytes, ks: &mut Array<Secret<U8>, 3072>, input: &Bytes): U64 {
+  var used = 0u64
+  var guard = 0u64
+  while (used < input.len && guard < 0xFFFFFFFFu64) decreases (0xFFFFFFFFu64 - guard) {
+    guard = guard +% 1u64
+    if (hasFlag(st, F_FAILED) || hasFlag(st, F_CLOSED_RECV)) { return used }
+    if (stGet(st, ST_APP_LEN) > stGet(st, ST_APP_POS)) { return used }
+    if (stGet(st, ST_OUT_LEN) > OUT_MAX -% OUT_ROOM) { return used }
+    val have = stGet(st, ST_IN_LEN)
+    val avail = input.len -% used
+    // the header
+    if (have < REC_HDR) {
+      val want = REC_HDR -% have
+      val take = if (avail < want) { avail } else { want }
+      copyIn(st, ST_IN +% have, input, used, take)
+      used = used +% take
+      stSet(st, ST_IN_LEN, have +% take)
+      if (have +% take < REC_HDR) { return used }
+      val len = rd16(st, ST_IN +% 3u64)
+      val limit = if (stGet(st, ST_REPOCH) == EPOCH_PLAIN) { MAX_PLAIN } else { MAX_CIPHER }
+      if (len > limit) {
+        fail(st, wk, ks, A_RECORD_OVERFLOW)
+        return used
+      }
+      if (len == 0u64 && rd8(st, ST_IN) != CT_APP) {
+        fail(st, wk, ks, A_UNEXPECTED_MESSAGE)
+        return used
+      }
+    } else {
+      val len = rd16(st, ST_IN +% 3u64)
+      val total = REC_HDR +% len
+      if (total > IN_MAX) {
+        fail(st, wk, ks, A_INTERNAL_ERROR)
+        return used
+      }
+      val want = total -% have
+      val take = if (avail < want) { avail } else { want }
+      copyIn(st, ST_IN +% have, input, used, take)
+      used = used +% take
+      stSet(st, ST_IN_LEN, have +% take)
+      if (have +% take < total) { return used }
+      stSet(st, ST_IN_LEN, 0u64)
+      val r = processRecord(st, wk, ks, len)
+      if (r != OK) {
+        fail(st, wk, ks, r)
+        return used
+      }
+    }
+  }
+  used
+}
+
+// Up to out.len bytes of output; the bytes given
+fun connTake(st: &mut Bytes, out: &mut Bytes): U64 {
+  val have = stGet(st, ST_OUT_LEN)
+  if (have > OUT_MAX) { return 0u64 }
+  val n = if (out.len < have) { out.len } else { have }
+  if (!copyIn(out, 0u64, st, ST_OUT, n)) { return 0u64 }
+  moveWithin(st, ST_OUT, ST_OUT +% n, have -% n)
+  stSet(st, ST_OUT_LEN, have -% n)
+  n
+}
+
+// Up to out.len bytes of the application data received; the bytes given
+fun connRead(st: &mut Bytes, wk: &Bytes, out: &mut Bytes): U64 {
+  val len = stGet(st, ST_APP_LEN)
+  val pos = stGet(st, ST_APP_POS)
+  if (pos >= len) { return 0u64 }
+  val rest = len -% pos
+  val n = if (out.len < rest) { out.len } else { rest }
+  if (!copyIn(out, 0u64, wk, WK_PT +% pos, n)) { return 0u64 }
+  if (pos +% n >= len) {
+    stSet(st, ST_APP_POS, 0u64)
+    stSet(st, ST_APP_LEN, 0u64)
+  } else {
+    stSet(st, ST_APP_POS, pos +% n)
+  }
+  n
+}
+
+// Application data as records, as much as the output has room for (whole records of up
+// to MAX_PLAIN bytes); the bytes taken
+fun connWrite(st: &mut Bytes, wk: &mut Bytes, ks: &Array<Secret<U8>, 3072>, msg: &Bytes): U64 {
+  var used = 0u64
+  var guard = 0u64
+  while (used < msg.len && guard < 0xFFFFFFFFu64) decreases (0xFFFFFFFFu64 - guard) {
+    guard = guard +% 1u64
+    val rest = msg.len -% used
+    val n = if (rest > MAX_PLAIN) { MAX_PLAIN } else { rest }
+    val room = OUT_MAX -% stGet(st, ST_OUT_LEN)
+    if (stGet(st, ST_OUT_LEN) > OUT_MAX || room < n +% REC_HDR +% 1u64 +% TAG_LEN) { return used }
+    if (!copyIn(wk, WK_MSG, msg, used, n)) { return used }
+    if (!sealRecord(st, wk, ks, WK_MSG, n, CT_APP)) { return used }
+    used = used +% n
+  }
+  used
+}
+
+// close_notify (§6.1), once
+fun connClose(st: &mut Bytes, wk: &mut Bytes, ks: &Array<Secret<U8>, 3072>): Bool {
+  if (hasFlag(st, F_CLOSED_SENT)) { return true }
+  wr8(wk, WK_MSG, 1u64)
+  wr8(wk, WK_MSG +% 1u64, A_CLOSE_NOTIFY)
+  if (!sealRecord(st, wk, ks, WK_MSG, 2u64, CT_ALERT)) { return false }
+  setFlag(st, F_CLOSED_SENT)
+  true
+}

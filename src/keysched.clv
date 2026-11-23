@@ -1,0 +1,133 @@
+package tls13
+
+// The key schedule of RFC 8446 §7.1 for TLS_CHACHA20_POLY1305_SHA256 without a PSK, the
+// transcript hash (§4.4.1), and the Finished MACs (§4.4.4). Secrets move between the
+// connection's key store and local `Secret<..>` arrays (a call never reads and writes the
+// store through two arguments); hashes of the transcript are public.
+
+// Derive-Secret(HKDF-Extract(0, 0^32), "derived", ""): the early secret has no input
+// without a PSK, so this salt of the handshake secret is a constant (RFC 8448 §3)
+private const DERIVED0: Array<U8, 32> = [0x6fu8, 0x26u8, 0x15u8, 0xa1u8, 0x08u8, 0xc7u8, 0x02u8, 0xc5u8, 0x67u8, 0x8fu8, 0x54u8, 0xfcu8, 0x9du8, 0xbau8, 0xb6u8, 0x97u8, 0x16u8, 0xc0u8, 0x76u8, 0x18u8, 0x9cu8, 0x48u8, 0x25u8, 0x0cu8, 0xebu8, 0xeau8, 0xc3u8, 0x57u8, 0x6cu8, 0x36u8, 0x11u8, 0xbau8]
+// SHA-256 of the empty string
+private const EMPTY_HASH: Array<U8, 32> = [0xe3u8, 0xb0u8, 0xc4u8, 0x42u8, 0x98u8, 0xfcu8, 0x1cu8, 0x14u8, 0x9au8, 0xfbu8, 0xf4u8, 0xc8u8, 0x99u8, 0x6fu8, 0xb9u8, 0x24u8, 0x27u8, 0xaeu8, 0x41u8, 0xe4u8, 0x64u8, 0x9bu8, 0x93u8, 0x4cu8, 0xa4u8, 0x95u8, 0x99u8, 0x1bu8, 0x78u8, 0x52u8, 0xb8u8, 0x55u8]
+// SHA-256("HelloRetryRequest"), the random of a HelloRetryRequest (§4.1.3)
+const HRR_RANDOM: Array<U8, 32> = [0xcfu8, 0x21u8, 0xadu8, 0x74u8, 0xe5u8, 0x9au8, 0x61u8, 0x11u8, 0xbeu8, 0x1du8, 0x8cu8, 0x02u8, 0x1eu8, 0x65u8, 0xb8u8, 0x91u8, 0xc2u8, 0xa2u8, 0x11u8, 0x16u8, 0x7au8, 0xbbu8, 0x8cu8, 0x5eu8, 0x07u8, 0x9eu8, 0x09u8, 0xe2u8, 0xc8u8, 0xa8u8, 0x33u8, 0x9cu8]
+// the context strings of CertificateVerify (§4.4.3)
+const CV_SERVER: Array<U8, 33> = [0x54u8, 0x4cu8, 0x53u8, 0x20u8, 0x31u8, 0x2eu8, 0x33u8, 0x2cu8, 0x20u8, 0x73u8, 0x65u8, 0x72u8, 0x76u8, 0x65u8, 0x72u8, 0x20u8, 0x43u8, 0x65u8, 0x72u8, 0x74u8, 0x69u8, 0x66u8, 0x69u8, 0x63u8, 0x61u8, 0x74u8, 0x65u8, 0x56u8, 0x65u8, 0x72u8, 0x69u8, 0x66u8, 0x79u8]
+const CV_CLIENT: Array<U8, 33> = [0x54u8, 0x4cu8, 0x53u8, 0x20u8, 0x31u8, 0x2eu8, 0x33u8, 0x2cu8, 0x20u8, 0x63u8, 0x6cu8, 0x69u8, 0x65u8, 0x6eu8, 0x74u8, 0x20u8, 0x43u8, 0x65u8, 0x72u8, 0x74u8, 0x69u8, 0x66u8, 0x69u8, 0x63u8, 0x61u8, 0x74u8, 0x65u8, 0x56u8, 0x65u8, 0x72u8, 0x69u8, 0x66u8, 0x79u8]
+
+// ---- the transcript hash (the context is st[ST_TRANSCRIPT, +104)) ----
+
+fun thReset(st: &mut Bytes) {
+  var c: Array<U8, 104> = [0; 104]
+  thInit(c)
+  if (st.len >= ST_TRANSCRIPT +% TH_LEN) { st.sub(ST_TRANSCRIPT, 104u64).copyFrom(c) }
+}
+
+private fun thLoad(c: &mut Array<U8, 104>, st: &Bytes) {
+  for (i in 0u64 until 104u64) { c[i] = rd8(st, ST_TRANSCRIPT +% i).truncU8() }
+}
+
+private fun thStore(st: &mut Bytes, c: &Array<U8, 104>) {
+  for (i in 0u64 until 104u64) { wr8(st, ST_TRANSCRIPT +% i, c[i].toU64()) }
+}
+
+// transcript += st[at, at + n)
+fun thAddSt(st: &mut Bytes, at: U64, n: U64) {
+  if (at > st.len || n > st.len - at) { return }
+  var c: Array<U8, 104> = [0; 104]
+  thLoad(c, st)
+  thUpdate(c, st.sub(at, n))
+  thStore(st, c)
+}
+
+// transcript += wk[at, at + n)
+fun thAddWk(st: &mut Bytes, wk: &Bytes, at: U64, n: U64) {
+  if (at > wk.len || n > wk.len - at) { return }
+  var c: Array<U8, 104> = [0; 104]
+  thLoad(c, st)
+  thUpdate(c, wk.sub(at, n))
+  thStore(st, c)
+}
+
+fun thHash(out: &mut Array<U8, 32>, st: &Bytes) {
+  var c: Array<U8, 104> = [0; 104]
+  thLoad(c, st)
+  thFinal(c, out)
+}
+
+// After a HelloRetryRequest (§4.4.1): the transcript restarts with message_hash ||
+// 00 00 32 || Hash(ClientHello1)
+fun thHrrRestart(st: &mut Bytes) {
+  var h: Array<U8, 32> = [0; 32]
+  thHash(h, st)
+  var c: Array<U8, 104> = [0; 104]
+  thInit(c)
+  val hdr: Array<U8, 4> = [254u8, 0u8, 0u8, 32u8]
+  thUpdate(c, hdr)
+  thUpdate(c, h)
+  thStore(st, c)
+}
+
+// ---- the secrets ----
+
+private fun ksGet(out: &mut Array<Secret<U8>, 32>, ks: &Array<Secret<U8>, 3072>, at: U64) {
+  for (i in 0u64 until 32u64) { out[i] = if (at +% i < 3072u64) { ks[at +% i] } else { 0u8 } }
+}
+
+private fun ksPut(ks: &mut Array<Secret<U8>, 3072>, at: U64, v: &Array<Secret<U8>, 32>) {
+  for (i in 0u64 until 32u64) { if (at +% i < 3072u64) { ks[at +% i] = v[i] } }
+}
+
+// From the key exchange's shared secret and the transcript through ServerHello: the
+// client and server handshake traffic secrets, and the master secret
+fun keyHandshake(st: &Bytes, ks: &mut Array<Secret<U8>, 3072>): Bool {
+  val n = stGet(st, ST_SHARED_LEN)
+  if (n != 32u64 && n != 64u64) { return false }
+  var shared: Array<Secret<U8>, 64> = [0; 64]
+  for (i in 0u64 until 64u64) { shared[i] = if (KS_SHARED +% i < 3072u64) { ks[KS_SHARED +% i] } else { 0u8 } }
+  var hs: Array<Secret<U8>, 32> = [0; 32]
+  hkdfExtract(hs, DERIVED0, shared.sub(0u64, n))
+  var h: Array<U8, 32> = [0; 32]
+  thHash(h, st)
+  var t: Array<Secret<U8>, 32> = [0; 32]
+  if (!deriveSecret(t, hs, L_C_HS, h)) { return false }
+  ksPut(ks, KS_C_HS, t)
+  if (!deriveSecret(t, hs, L_S_HS, h)) { return false }
+  ksPut(ks, KS_S_HS, t)
+  if (!deriveSecret(t, hs, L_DERIVED, EMPTY_HASH)) { return false }
+  val zero: Array<U8, 32> = [0; 32]
+  var ms: Array<Secret<U8>, 32> = [0; 32]
+  hkdfExtract(ms, t, zero)
+  ksPut(ks, KS_MASTER, ms)
+  // the shared secret is no longer needed
+  for (i in 0u64 until 64u64) { if (KS_SHARED +% i < 3072u64) { ks[KS_SHARED +% i] = 0u8 } }
+  true
+}
+
+// From the master secret and the transcript through the server's Finished: the
+// application traffic secrets
+fun keyApplication(st: &Bytes, ks: &mut Array<Secret<U8>, 3072>): Bool {
+  var ms: Array<Secret<U8>, 32> = [0; 32]
+  ksGet(ms, ks, KS_MASTER)
+  var h: Array<U8, 32> = [0; 32]
+  thHash(h, st)
+  var t: Array<Secret<U8>, 32> = [0; 32]
+  if (!deriveSecret(t, ms, L_C_AP, h)) { return false }
+  ksPut(ks, KS_C_AP, t)
+  if (!deriveSecret(t, ms, L_S_AP, h)) { return false }
+  ksPut(ks, KS_S_AP, t)
+  true
+}
+
+// verify_data = HMAC(HKDF-Expand-Label(base, "finished", "", 32), h) for the traffic
+// secret at ks[base]
+fun finishedMac(out: &mut Array<Secret<U8>, 32>, ks: &Array<Secret<U8>, 3072>, base: U64, h: &Array<U8, 32>): Bool {
+  var b: Array<Secret<U8>, 32> = [0; 32]
+  ksGet(b, ks, base)
+  var fk: Array<Secret<U8>, 32> = [0; 32]
+  val empty: Array<U8, 0> = []
+  if (!expandLabel(fk, b, L_FINISHED, empty)) { return false }
+  hmac(out, fk, h)
+  true
+}

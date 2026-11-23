@@ -174,3 +174,8 @@ fun bytesEq(a: &Bytes, at: U64, b: &Bytes, from: U64, n: U64): Bool {
   for (i in 0u64 until n) { diff = diff | (a[at +% i] ^ b[from +% i]) }
   diff == 0u8
 }
+
+// A handler's result: OK, OK_BOUNDARY (OK, and the message must end its record: keys
+// change after it), or an alert description (below 256)
+const OK: U64 = 1000u64
+const OK_BOUNDARY: U64 = 1001u64

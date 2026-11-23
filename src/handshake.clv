@@ -1,0 +1,896 @@
+package tls13
+
+// The TLS 1.3 handshake (RFC 8446 §4), both roles, as a strict state machine over
+// complete handshake messages (conn.clv reassembles them from records). A handler checks
+// one message against the phase, parses it completely (lengths must add up exactly,
+// extensions appear once), acts, and returns OK, OK_BOUNDARY or an alert. Messages are
+// built in the work buffer at WK_MSG and leave as records through record.clv.
+//
+// What is negotiated: TLS 1.3 only (supported_versions), TLS_CHACHA20_POLY1305_SHA256
+// only, X25519MLKEM768 and/or X25519, Ed25519 (0x0807) for the server's signature and
+// Ed25519 or ecdsa_secp256r1_sha256 (0x0403) accepted from a server, no PSK, no early
+// data, no client certificate (a CertificateRequest is answered with an empty
+// Certificate). Middlebox compatibility (§D.4): a 32-byte legacy_session_id, one
+// ChangeCipherSpec sent, the peer's ignored during the handshake.
+
+const HT_CLIENT_HELLO: U64 = 1u64
+const HT_SERVER_HELLO: U64 = 2u64
+const HT_NEW_SESSION_TICKET: U64 = 4u64
+const HT_ENCRYPTED_EXTENSIONS: U64 = 8u64
+const HT_CERTIFICATE: U64 = 11u64
+const HT_CERTIFICATE_REQUEST: U64 = 13u64
+const HT_CERTIFICATE_VERIFY: U64 = 15u64
+const HT_FINISHED: U64 = 20u64
+const HT_KEY_UPDATE: U64 = 24u64
+
+const EXT_SERVER_NAME: U64 = 0u64
+const EXT_SUPPORTED_GROUPS: U64 = 10u64
+const EXT_SIGNATURE_ALGORITHMS: U64 = 13u64
+const EXT_PRE_SHARED_KEY: U64 = 41u64
+const EXT_EARLY_DATA: U64 = 42u64
+const EXT_SUPPORTED_VERSIONS: U64 = 43u64
+const EXT_COOKIE: U64 = 44u64
+const EXT_KEY_SHARE: U64 = 51u64
+
+const SIG_ED25519: U64 = 0x0807u64
+const SIG_ECDSA_P256: U64 = 0x0403u64
+const CS_CHACHA20_POLY1305: U64 = 0x1303u64
+const TLS13: U64 = 0x0304u64
+
+// the handshake phases (ST_PHASE)
+const P_C_WAIT_SH: U64 = 1u64
+const P_C_WAIT_SH2: U64 = 2u64       // after a HelloRetryRequest
+const P_C_WAIT_EE: U64 = 3u64
+const P_C_WAIT_CERT_CR: U64 = 4u64
+const P_C_WAIT_CERT: U64 = 5u64
+const P_C_WAIT_CV: U64 = 6u64
+const P_C_WAIT_FIN: U64 = 7u64
+const P_CONNECTED: U64 = 8u64
+const P_S_WAIT_CH: U64 = 9u64
+const P_S_WAIT_CH2: U64 = 10u64      // after a HelloRetryRequest
+const P_S_WAIT_FIN: U64 = 11u64
+
+const KU_MAX: U64 = 32u64            // KeyUpdates accepted in a row without application data
+const EARLY_SKIP_MAX: U64 = 65536u64 // bytes of undecryptable early data a server skips
+
+private const DOWNGRADE: Array<U8, 7> = [0x44u8, 0x4fu8, 0x57u8, 0x4eu8, 0x47u8, 0x52u8, 0x44u8]   // "DOWNGRD"
+
+inline fun groupBit(g: U64): U64 =
+  if (g == GROUP_X25519) { G_X25519 } else if (g == GROUP_MLKEM) { G_MLKEM } else { 0u64 }
+
+// ---- writing messages into the work buffer (out-of-range writes are dropped; callers
+// check the final length) ----
+
+inline fun put8(wk: &mut Bytes, p: U64, v: U64): U64 {
+  wr8(wk, p, v)
+  p +% 1u64
+}
+inline fun put16(wk: &mut Bytes, p: U64, v: U64): U64 {
+  wr16be(wk, p, v)
+  p +% 2u64
+}
+inline fun put24(wk: &mut Bytes, p: U64, v: U64): U64 {
+  wr24be(wk, p, v)
+  p +% 3u64
+}
+// wk[p, p + n) = st[at, at + n)
+fun putSt(wk: &mut Bytes, p: U64, st: &Bytes, at: U64, n: U64): U64 {
+  copyIn(wk, p, st, at, n)
+  p +% n
+}
+
+// ---- reading extension blocks ----
+//
+// An extension block is walked twice at most: once for duplicates (any type twice:
+// illegal_parameter, §4.2), once to act. walkExt returns the position after the next
+// extension of b[p, end) or DER_BAD-like failure EXT_BAD.
+
+const EXT_BAD: U64 = 0xFFFFFFFFFFFFFFFFu64
+
+// the extension at p: its end, or EXT_BAD when it does not fit
+private fun extNext(st: &Bytes, p: U64, end: U64): U64 {
+  if (p > end || end - p < 4u64) { return EXT_BAD }
+  val l = rd16(st, p +% 2u64)
+  if (l > end - p - 4u64) { return EXT_BAD }
+  p +% 4u64 +% l
+}
+
+// OK when b[p, end) is a sequence of whole extensions with no type twice; decode_error or
+// illegal_parameter otherwise
+private fun extCheck(st: &Bytes, p: U64, end: U64): U64 {
+  var q = p
+  var n = 0u64
+  while (q < end && n < 256u64) decreases (256u64 - n) {
+    n = n +% 1u64
+    val nx = extNext(st, q, end)
+    if (nx == EXT_BAD) { return A_DECODE_ERROR }
+    val t = rd16(st, q)
+    var r = nx
+    var m = 0u64
+    while (r < end && m < 256u64) decreases (256u64 - m) {
+      m = m +% 1u64
+      val rx = extNext(st, r, end)
+      if (rx == EXT_BAD) { return A_DECODE_ERROR }
+      if (rd16(st, r) == t) { return A_ILLEGAL_PARAMETER }
+      r = rx
+    }
+    q = nx
+  }
+  if (q != end) { return A_DECODE_ERROR }
+  OK
+}
+
+// ---- records out ----
+
+// one ChangeCipherSpec record (always plaintext), once per connection
+fun sendCcs(st: &mut Bytes, wk: &mut Bytes, ks: &Array<Secret<U8>, 3072>): Bool {
+  if (hasFlag(st, F_SENT_CCS)) { return true }
+  setFlag(st, F_SENT_CCS)
+  val epoch = stGet(st, ST_WEPOCH)
+  stSet(st, ST_WEPOCH, EPOCH_PLAIN)
+  wr8(wk, WK_MSG, 1u64)
+  val ok = sealRecord(st, wk, ks, WK_MSG, 1u64, CT_CCS)
+  stSet(st, ST_WEPOCH, epoch)
+  ok
+}
+
+// the handshake messages in wk[WK_MSG, WK_MSG + n) as records of at most MAX_PLAIN bytes
+fun sendFlight(st: &mut Bytes, wk: &mut Bytes, ks: &Array<Secret<U8>, 3072>, n: U64): Bool {
+  if (n > BUILD_MAX -% 1u64) { return false }
+  var done = 0u64
+  var guard = 0u64
+  while (done < n && guard < 8u64) decreases (8u64 - guard) {
+    guard = guard +% 1u64
+    val rest = n -% done
+    val take = if (rest > MAX_PLAIN) { MAX_PLAIN } else { rest }
+    if (!sealRecord(st, wk, ks, WK_MSG +% done, take, CT_HS)) { return false }
+    done = done +% take
+  }
+  done == n
+}
+
+// ---- the client ----
+
+// ClientHello (§4.1.2) into wk[WK_MSG, ..): its length, 0 when it does not fit
+fun buildClientHello(st: &Bytes, wk: &mut Bytes): U64 {
+  var p = WK_MSG
+  p = put8(wk, p, HT_CLIENT_HELLO)
+  val lenAt = p
+  p = p +% 3u64
+  p = put16(wk, p, 0x0303u64)
+  p = putSt(wk, p, st, ST_CRANDOM, 32u64)
+  p = put8(wk, p, 32u64)
+  p = putSt(wk, p, st, ST_SID, 32u64)
+  p = put16(wk, p, 2u64)
+  p = put16(wk, p, CS_CHACHA20_POLY1305)
+  p = put8(wk, p, 1u64)
+  p = put8(wk, p, 0u64)
+  val extAt = p
+  p = p +% 2u64
+  val sni = stGet(st, ST_SNI_LEN)
+  if (sni > 0u64 && sni <= SNI_MAX) {
+    p = put16(wk, p, EXT_SERVER_NAME)
+    p = put16(wk, p, sni +% 5u64)
+    p = put16(wk, p, sni +% 3u64)
+    p = put8(wk, p, 0u64)                              // host_name
+    p = put16(wk, p, sni)
+    p = putSt(wk, p, st, ST_SNI, sni)
+  }
+  val groups = stGet(st, ST_GROUPS)
+  val ng = (groups & 1u64) +% ((groups >> 1) & 1u64)
+  p = put16(wk, p, EXT_SUPPORTED_GROUPS)
+  p = put16(wk, p, 2u64 +% 2u64 *% ng)
+  p = put16(wk, p, 2u64 *% ng)
+  if ((groups & G_MLKEM) != 0u64) { p = put16(wk, p, GROUP_MLKEM) }
+  if ((groups & G_X25519) != 0u64) { p = put16(wk, p, GROUP_X25519) }
+  p = put16(wk, p, EXT_SIGNATURE_ALGORITHMS)
+  p = put16(wk, p, 6u64)
+  p = put16(wk, p, 4u64)
+  p = put16(wk, p, SIG_ED25519)
+  p = put16(wk, p, SIG_ECDSA_P256)
+  p = put16(wk, p, EXT_SUPPORTED_VERSIONS)
+  p = put16(wk, p, 3u64)
+  p = put8(wk, p, 2u64)
+  p = put16(wk, p, TLS13)
+  val shares = stGet(st, ST_SHARES)
+  val size = (if ((shares & G_MLKEM) != 0u64) { 4u64 +% MLKEM_SHARE_C } else { 0u64 }) +%
+    (if ((shares & G_X25519) != 0u64) { 36u64 } else { 0u64 })
+  p = put16(wk, p, EXT_KEY_SHARE)
+  p = put16(wk, p, size +% 2u64)
+  p = put16(wk, p, size)
+  if ((shares & G_MLKEM) != 0u64) {
+    p = put16(wk, p, GROUP_MLKEM)
+    p = put16(wk, p, MLKEM_SHARE_C)
+    p = putSt(wk, p, st, ST_KS_PUB, MLKEM_SHARE_C)
+  }
+  if ((shares & G_X25519) != 0u64) {
+    p = put16(wk, p, GROUP_X25519)
+    p = put16(wk, p, 32u64)
+    p = putSt(wk, p, st, ST_KS_PUB +% EK_LEN, 32u64)
+  }
+  val cl = stGet(st, ST_COOKIE_LEN)
+  if (cl > 0u64 && cl <= COOKIE_MAX) {
+    p = put16(wk, p, EXT_COOKIE)
+    p = put16(wk, p, cl +% 2u64)
+    p = put16(wk, p, cl)
+    p = putSt(wk, p, st, ST_COOKIE, cl)
+  }
+  if (p < WK_MSG || p -% WK_MSG > MAX_PLAIN) { return 0u64 }
+  wr16be(wk, extAt, p -% extAt -% 2u64)
+  wr24be(wk, lenAt, p -% lenAt -% 3u64)
+  p -% WK_MSG
+}
+
+// the client's first flight: ClientHello as a plaintext record
+fun clientStart(st: &mut Bytes, wk: &mut Bytes, ks: &Array<Secret<U8>, 3072>): U64 {
+  val n = buildClientHello(st, wk)
+  if (n == 0u64) { return A_INTERNAL_ERROR }
+  thAddWk(st, wk, WK_MSG, n)
+  if (!sendFlight(st, wk, ks, n)) { return A_INTERNAL_ERROR }
+  stSet(st, ST_PHASE, P_C_WAIT_SH)
+  OK
+}
+
+// ServerHello or HelloRetryRequest (§4.1.3, §4.1.4) at st[m, m + 4 + ml)
+private fun clientServerHello(st: &mut Bytes, wk: &mut Bytes, ks: &mut Array<Secret<U8>, 3072>, m: U64, ml: U64): U64 {
+  val b = m +% 4u64
+  val end = b +% ml
+  if (ml < 38u64) { return A_DECODE_ERROR }
+  val ver = rd16(st, b)
+  val hrr = bytesEq(st, b +% 2u64, HRR_RANDOM, 0u64, 32u64)
+  var q = b +% 34u64
+  val sidLen = rd8(st, q)
+  if (sidLen > 32u64 || ml < 38u64 +% sidLen) { return A_DECODE_ERROR }
+  if (ver != 0x0303u64) { return A_PROTOCOL_VERSION }
+  q = q +% 1u64
+  val sidOk = sidLen == stGet(st, ST_SID_LEN) && bytesEq(st, q, st, ST_SID, sidLen)
+  q = q +% sidLen
+  val cipher = rd16(st, q)
+  val comp = rd8(st, q +% 2u64)
+  q = q +% 3u64
+  var seenV = false
+  var seenKs = false
+  var seenCookie = false
+  var group = 0u64
+  var keyAt = 0u64
+  var keyLen = 0u64
+  if (q < end) {
+    if (end - q < 2u64 || rd16(st, q) != end - q - 2u64) { return A_DECODE_ERROR }
+    val e = q +% 2u64
+    val chk = extCheck(st, e, end)
+    if (chk != OK) { return chk }
+    var x = e
+    var n = 0u64
+    while (x < end && n < 256u64) decreases (256u64 - n) {
+      n = n +% 1u64
+      val nx = extNext(st, x, end)
+      if (nx == EXT_BAD) { return A_DECODE_ERROR }
+      val t = rd16(st, x)
+      val l = rd16(st, x +% 2u64)
+      val d = x +% 4u64
+      if (t == EXT_SUPPORTED_VERSIONS) {
+        if (l != 2u64) { return A_DECODE_ERROR }
+        if (rd16(st, d) != TLS13) { return A_ILLEGAL_PARAMETER }
+        seenV = true
+      } else if (t == EXT_KEY_SHARE) {
+        if (hrr) {
+          if (l != 2u64) { return A_DECODE_ERROR }
+          group = rd16(st, d)
+        } else {
+          if (l < 4u64 || rd16(st, d +% 2u64) != l -% 4u64) { return A_DECODE_ERROR }
+          group = rd16(st, d)
+          keyAt = d +% 4u64
+          keyLen = l -% 4u64
+        }
+        seenKs = true
+      } else if (t == EXT_COOKIE && hrr) {
+        val cl = rd16(st, d)
+        if (l < 3u64 || cl != l -% 2u64) { return A_DECODE_ERROR }
+        if (cl > COOKIE_MAX) { return A_ILLEGAL_PARAMETER }
+        moveWithin(st, ST_COOKIE, d +% 2u64, cl)
+        stSet(st, ST_COOKIE_LEN, cl)
+        seenCookie = true
+      } else {
+        return A_UNSUPPORTED_EXTENSION
+      }
+      x = nx
+    }
+  }
+  if (!seenV) {
+    // a TLS 1.2 or older ServerHello: a downgrade if its random says so (§4.1.3)
+    val r = b +% 2u64 +% 24u64
+    val sentinel = bytesEq(st, r, DOWNGRADE, 0u64, 7u64) && rd8(st, r +% 7u64) <= 1u64
+    return if (sentinel) { A_ILLEGAL_PARAMETER } else { A_PROTOCOL_VERSION }
+  }
+  if (!sidOk || cipher != CS_CHACHA20_POLY1305 || comp != 0u64) { return A_ILLEGAL_PARAMETER }
+  val phase = stGet(st, ST_PHASE)
+  if (hrr) {
+    if (phase != P_C_WAIT_SH) { return A_UNEXPECTED_MESSAGE }
+    if (!seenKs && !seenCookie) { return A_ILLEGAL_PARAMETER }      // it would change nothing
+    if (seenKs) {
+      val bit = groupBit(group)
+      if (bit == 0u64 || (stGet(st, ST_GROUPS) & bit) == 0u64 || (stGet(st, ST_SHARES) & bit) != 0u64) {
+        return A_ILLEGAL_PARAMETER
+      }
+      if (bit == G_MLKEM) { kexClientMlkem(st, ks) }
+      stSet(st, ST_SHARES, bit)
+      stSet(st, ST_PH_AUX, group)
+    }
+    setFlag(st, F_HRR)
+    thHrrRestart(st)
+    thAddSt(st, m, ml +% 4u64)
+    if (!sendCcs(st, wk, ks)) { return A_INTERNAL_ERROR }
+    val n = buildClientHello(st, wk)
+    if (n == 0u64) { return A_INTERNAL_ERROR }
+    thAddWk(st, wk, WK_MSG, n)
+    if (!sendFlight(st, wk, ks, n)) { return A_INTERNAL_ERROR }
+    stSet(st, ST_PHASE, P_C_WAIT_SH2)
+    return OK_BOUNDARY
+  }
+  if (!seenKs) { return A_MISSING_EXTENSION }
+  val bit = groupBit(group)
+  if (bit == 0u64 || (stGet(st, ST_SHARES) & bit) == 0u64) { return A_ILLEGAL_PARAMETER }
+  if (phase == P_C_WAIT_SH2 && stGet(st, ST_PH_AUX) != 0u64 && group != stGet(st, ST_PH_AUX)) {
+    return A_ILLEGAL_PARAMETER
+  }
+  thAddSt(st, m, ml +% 4u64)
+  val r = kexClientFinish(st, ks, group, keyAt, keyLen)
+  if (r != OK) { return r }
+  stSet(st, ST_GROUP, group)
+  if (!keyHandshake(st, ks)) { return A_INTERNAL_ERROR }
+  if (!installKeys(ks, KS_S_HS, KS_R_KEY, KS_R_IV)) { return A_INTERNAL_ERROR }
+  stSet(st, ST_REPOCH, EPOCH_HS)
+  stSet(st, ST_RSEQ, 0u64)
+  if (!sendCcs(st, wk, ks)) { return A_INTERNAL_ERROR }
+  if (!installKeys(ks, KS_C_HS, KS_W_KEY, KS_W_IV)) { return A_INTERNAL_ERROR }
+  stSet(st, ST_WEPOCH, EPOCH_HS)
+  stSet(st, ST_WSEQ, 0u64)
+  stSet(st, ST_PHASE, P_C_WAIT_EE)
+  OK_BOUNDARY
+}
+
+// EncryptedExtensions (§4.3.1): only what was offered (server_name, empty) and
+// supported_groups (information only) may come back
+private fun clientEncryptedExtensions(st: &mut Bytes, m: U64, ml: U64): U64 {
+  val b = m +% 4u64
+  val end = b +% ml
+  if (ml < 2u64 || rd16(st, b) != ml -% 2u64) { return A_DECODE_ERROR }
+  val chk = extCheck(st, b +% 2u64, end)
+  if (chk != OK) { return chk }
+  var x = b +% 2u64
+  var n = 0u64
+  while (x < end && n < 256u64) decreases (256u64 - n) {
+    n = n +% 1u64
+    val nx = extNext(st, x, end)
+    if (nx == EXT_BAD) { return A_DECODE_ERROR }
+    val t = rd16(st, x)
+    val l = rd16(st, x +% 2u64)
+    if (t == EXT_SERVER_NAME) {
+      if (!hasFlag(st, F_SNI_SENT)) { return A_UNSUPPORTED_EXTENSION }
+      if (l != 0u64) { return A_DECODE_ERROR }
+    } else if (t == EXT_SUPPORTED_GROUPS) {
+      if (l < 2u64 || rd16(st, x +% 4u64) != l -% 2u64 || (l & 1u64) != 0u64) { return A_DECODE_ERROR }
+    } else {
+      return A_UNSUPPORTED_EXTENSION
+    }
+    x = nx
+  }
+  thAddSt(st, m, ml +% 4u64)
+  stSet(st, ST_PHASE, P_C_WAIT_CERT_CR)
+  OK
+}
+
+// CertificateRequest (§4.3.2): remembered, answered with an empty Certificate
+private fun clientCertificateRequest(st: &mut Bytes, m: U64, ml: U64): U64 {
+  val b = m +% 4u64
+  val end = b +% ml
+  if (ml < 1u64) { return A_DECODE_ERROR }
+  val cl = rd8(st, b)
+  if (ml < 3u64 +% cl) { return A_DECODE_ERROR }
+  val e = b +% 1u64 +% cl
+  if (rd16(st, e) != end -% e -% 2u64) { return A_DECODE_ERROR }
+  val chk = extCheck(st, e +% 2u64, end)
+  if (chk != OK) { return chk }
+  var x = e +% 2u64
+  var sigs = false
+  var n = 0u64
+  while (x < end && n < 256u64) decreases (256u64 - n) {
+    n = n +% 1u64
+    val nx = extNext(st, x, end)
+    if (nx == EXT_BAD) { return A_DECODE_ERROR }
+    if (rd16(st, x) == EXT_SIGNATURE_ALGORITHMS) { sigs = true }
+    x = nx
+  }
+  if (!sigs) { return A_MISSING_EXTENSION }
+  moveWithin(st, ST_CR_CTX, b +% 1u64, cl)
+  stSet(st, ST_CR_LEN, cl +% 1u64)
+  setFlag(st, F_CERT_REQ)
+  thAddSt(st, m, ml +% 4u64)
+  stSet(st, ST_PHASE, P_C_WAIT_CERT)
+  OK
+}
+
+// Certificate (§4.4.2) from the server: its end-entity certificate checked against the
+// trust anchor (x509.clv), its key kept
+private fun clientCertificate(st: &mut Bytes, m: U64, ml: U64): U64 {
+  val b = m +% 4u64
+  val end = b +% ml
+  if (ml < 4u64) { return A_DECODE_ERROR }
+  if (rd8(st, b) != 0u64) { return A_ILLEGAL_PARAMETER }          // request context: empty
+  val ll = rd24(st, b +% 1u64)
+  if (ll != ml -% 4u64) { return A_DECODE_ERROR }
+  if (ll == 0u64) { return A_DECODE_ERROR }                        // no certificate (§4.4.2.4)
+  // the entries: cert_data<1..2^24-1>, extensions<0..2^16-1> (none were requested)
+  var x = b +% 4u64
+  var n = 0u64
+  var certAt = 0u64
+  var certLen = 0u64
+  while (x < end && n < 64u64) decreases (64u64 - n) {
+    n = n +% 1u64
+    if (end - x < 5u64) { return A_DECODE_ERROR }
+    val cl = rd24(st, x)
+    if (cl == 0u64 || cl > end - x - 5u64) { return A_DECODE_ERROR }
+    val ea = x +% 3u64 +% cl
+    val el = rd16(st, ea)
+    if (el > end - ea - 2u64) { return A_DECODE_ERROR }
+    if (el != 0u64) { return A_UNSUPPORTED_EXTENSION }
+    if (n == 1u64) {
+      certAt = x +% 3u64
+      certLen = cl
+    }
+    x = ea +% 2u64 +% el
+  }
+  if (x != end) { return A_DECODE_ERROR }
+  val leaf = certParse(st, certAt, certLen)
+  if (!leaf.ok) { return A_BAD_CERTIFICATE }
+  val anchorLen = stGet(st, ST_CERT_LEN)
+  val anchor = certParse(st, ST_CERT, anchorLen)
+  if (!anchor.ok) { return A_INTERNAL_ERROR }
+  val pinned = certLen == anchorLen && bytesEq(st, certAt, st, ST_CERT, certLen)
+  if (!pinned) {
+    if (leaf.issuerLen != anchor.subjectLen || !bytesEq(st, leaf.issuerAt, st, anchor.subjectAt, leaf.issuerLen)) {
+      return A_UNKNOWN_CA
+    }
+    if (!certSignedBy(st, leaf, anchor)) { return A_BAD_CERTIFICATE }
+  }
+  val now = stGet(st, ST_NOW)
+  if (now != 0u64 && (now < leaf.notBefore || now > leaf.notAfter)) { return A_CERTIFICATE_EXPIRED }
+  val sni = stGet(st, ST_SNI_LEN)
+  if (sni > 0u64 && !sanMatches(st, leaf.sanAt, leaf.sanLen, ST_SNI, sni)) { return A_BAD_CERTIFICATE }
+  if (!leaf.usageOk || leaf.keyAlg == 0u64) { return A_UNSUPPORTED_CERTIFICATE }
+  stSet(st, ST_PEER_KEY_ALG, leaf.keyAlg)
+  moveWithin(st, ST_PEER_KEY, leaf.keyAt, if (leaf.keyAlg == KEY_ED25519) { 32u64 } else { 65u64 })
+  thAddSt(st, m, ml +% 4u64)
+  stSet(st, ST_PHASE, P_C_WAIT_CV)
+  OK
+}
+
+// the content a CertificateVerify signs (§4.4.3): 64 spaces, the context string, 0, the
+// transcript hash, into wk[WK_SCR, +130)
+private fun signedContent(st: &Bytes, wk: &mut Bytes, server: Bool) {
+  for (i in 0u64 until 64u64) { wr8(wk, WK_SCR +% i, 32u64) }
+  for (i in 0u64 until 33u64) { wr8(wk, WK_SCR +% 64u64 +% i, (if (server) { CV_SERVER[i] } else { CV_CLIENT[i] }).toU64()) }
+  wr8(wk, WK_SCR +% 97u64, 0u64)
+  var h: Array<U8, 32> = [0; 32]
+  thHash(h, st)
+  for (i in 0u64 until 32u64) { wr8(wk, WK_SCR +% 98u64 +% i, h[i].toU64()) }
+}
+
+// CertificateVerify (§4.4.3) from the server, under its certificate's key
+private fun clientCertificateVerify(st: &mut Bytes, wk: &mut Bytes, m: U64, ml: U64): U64 {
+  val b = m +% 4u64
+  if (ml < 4u64) { return A_DECODE_ERROR }
+  val alg = rd16(st, b)
+  val sl = rd16(st, b +% 2u64)
+  if (sl != ml -% 4u64) { return A_DECODE_ERROR }
+  val keyAlg = stGet(st, ST_PEER_KEY_ALG)
+  if (!(keyAlg == KEY_ED25519 && alg == SIG_ED25519) && !(keyAlg == KEY_P256 && alg == SIG_ECDSA_P256)) {
+    return A_ILLEGAL_PARAMETER
+  }
+  signedContent(st, wk, true)
+  if (WK_SCR > wk.len || 130u64 > wk.len - WK_SCR) { return A_INTERNAL_ERROR }
+  var ok = false
+  if (keyAlg == KEY_ED25519) {
+    if (sl != 64u64) { return A_DECODE_ERROR }
+    var pk: Array<U8, 32> = [0; 32]
+    var sig: Array<U8, 64> = [0; 64]
+    for (i in 0u64 until 32u64) { pk[i] = rd8(st, ST_PEER_KEY +% i).truncU8() }
+    for (i in 0u64 until 64u64) { sig[i] = rd8(st, b +% 4u64 +% i).truncU8() }
+    ok = ed25519Verify(pk, sig, wk.sub(WK_SCR, 130u64))
+  } else {
+    var pub: Array<U8, 65> = [0; 65]
+    for (i in 0u64 until 65u64) { pub[i] = rd8(st, ST_PEER_KEY +% i).truncU8() }
+    var r: Array<U8, 32> = [0; 32]
+    var s: Array<U8, 32> = [0; 32]
+    if (!ecdsaSigParse(r, s, st, b +% 4u64, sl)) { return A_DECRYPT_ERROR }
+    var e: Array<U8, 32> = [0; 32]
+    val none: Array<U8, 0> = []
+    sha256Pub(e, wk.sub(WK_SCR, 130u64), none)
+    ok = p256Verify(pub, e, r, s)
+  }
+  if (!ok) { return A_DECRYPT_ERROR }
+  stSet(st, ST_PEER_SIG, alg)
+  thAddSt(st, m, ml +% 4u64)
+  stSet(st, ST_PHASE, P_C_WAIT_FIN)
+  OK
+}
+
+// the peer's Finished at st[b, +32) against the MAC of the traffic secret at ks[base]
+// over the transcript so far; compared without a branch on the MAC
+private fun finishedOk(st: &Bytes, ks: &Array<Secret<U8>, 3072>, base: U64, b: U64): Bool {
+  var h: Array<U8, 32> = [0; 32]
+  thHash(h, st)
+  var mac: Array<Secret<U8>, 32> = [0; 32]
+  if (!finishedMac(mac, ks, base, h)) { return false }
+  var diff: Secret<U8> = 0u8
+  for (i in 0u64 until 32u64) { diff = diff | (mac[i] ^ rd8(st, b +% i).truncU8()) }
+  declassify(diff == 0u8)
+}
+
+// our Finished into wk at p (MAC of the traffic secret at ks[base]); the new position
+private fun putFinished(st: &Bytes, wk: &mut Bytes, ks: &Array<Secret<U8>, 3072>, base: U64, p: U64): U64 {
+  var h: Array<U8, 32> = [0; 32]
+  thHash(h, st)
+  var mac: Array<Secret<U8>, 32> = [0; 32]
+  finishedMac(mac, ks, base, h)
+  var q = put8(wk, p, HT_FINISHED)
+  q = put24(wk, q, 32u64)
+  for (i in 0u64 until 32u64) { q = put8(wk, q, declassify(mac[i]).toU64()) }   // sent: public
+  q
+}
+
+// the server's Finished (§4.4.4); then the client's last flight and the application keys
+private fun clientFinished(st: &mut Bytes, wk: &mut Bytes, ks: &mut Array<Secret<U8>, 3072>, m: U64, ml: U64): U64 {
+  if (ml != 32u64) { return A_DECODE_ERROR }
+  if (!finishedOk(st, ks, KS_S_HS, m +% 4u64)) { return A_DECRYPT_ERROR }
+  thAddSt(st, m, 36u64)
+  if (!keyApplication(st, ks)) { return A_INTERNAL_ERROR }
+  var p = WK_MSG
+  if (hasFlag(st, F_CERT_REQ)) {
+    // an empty Certificate echoing the request context
+    val cl = stGet(st, ST_CR_LEN) -% 1u64
+    if (cl > 255u64) { return A_INTERNAL_ERROR }
+    p = put8(wk, p, HT_CERTIFICATE)
+    p = put24(wk, p, cl +% 4u64)
+    p = put8(wk, p, cl)
+    p = putSt(wk, p, st, ST_CR_CTX, cl)
+    p = put24(wk, p, 0u64)
+    thAddWk(st, wk, WK_MSG, p -% WK_MSG)
+  }
+  val f = p
+  p = putFinished(st, wk, ks, KS_C_HS, p)
+  thAddWk(st, wk, f, p -% f)
+  if (!sendFlight(st, wk, ks, p -% WK_MSG)) { return A_INTERNAL_ERROR }
+  if (!installKeys(ks, KS_S_AP, KS_R_KEY, KS_R_IV)) { return A_INTERNAL_ERROR }
+  stSet(st, ST_REPOCH, EPOCH_AP)
+  stSet(st, ST_RSEQ, 0u64)
+  if (!installKeys(ks, KS_C_AP, KS_W_KEY, KS_W_IV)) { return A_INTERNAL_ERROR }
+  stSet(st, ST_WEPOCH, EPOCH_AP)
+  stSet(st, ST_WSEQ, 0u64)
+  setFlag(st, F_HS_DONE)
+  stSet(st, ST_PHASE, P_CONNECTED)
+  OK_BOUNDARY
+}
+
+// ---- the server ----
+
+// ClientHello (§4.1.2): a group with a share (or a HelloRetryRequest for one), then the
+// whole first flight
+private fun serverClientHello(st: &mut Bytes, wk: &mut Bytes, ks: &mut Array<Secret<U8>, 3072>, m: U64, ml: U64): U64 {
+  val b = m +% 4u64
+  val end = b +% ml
+  val phase = stGet(st, ST_PHASE)
+  if (ml < 41u64) { return A_DECODE_ERROR }
+  val ver = rd16(st, b)
+  var q = b +% 34u64
+  val sidLen = rd8(st, q)
+  if (sidLen > 32u64 || q > end || end - q < 3u64 +% sidLen) { return A_DECODE_ERROR }
+  val sidAt = q +% 1u64
+  q = sidAt +% sidLen
+  val csLen = rd16(st, q)
+  if (csLen < 2u64 || (csLen & 1u64) != 0u64 || csLen > end - q - 2u64) { return A_DECODE_ERROR }
+  var chacha = false
+  for (i in 0u64 until csLen / 2u64) {
+    if (rd16(st, q +% 2u64 +% 2u64 *% i) == CS_CHACHA20_POLY1305) { chacha = true }
+  }
+  q = q +% 2u64 +% csLen
+  if (end - q < 1u64) { return A_DECODE_ERROR }
+  val cmLen = rd8(st, q)
+  if (cmLen < 1u64 || cmLen > end - q - 1u64) { return A_DECODE_ERROR }
+  val compOk = cmLen == 1u64 && rd8(st, q +% 1u64) == 0u64
+  q = q +% 1u64 +% cmLen
+  if (q == end) { return A_PROTOCOL_VERSION }                       // no extensions: not TLS 1.3
+  if (end - q < 2u64 || rd16(st, q) != end - q - 2u64) { return A_DECODE_ERROR }
+  val e = q +% 2u64
+  val chk = extCheck(st, e, end)
+  if (chk != OK) { return chk }
+  var tls13 = false
+  var seenV = false
+  var seenGroups = false
+  var seenSigs = false
+  var ed25519 = false
+  var seenKs = false
+  var shareCount = 0u64
+  var early = false
+  var x = e
+  var n = 0u64
+  // the client's groups we allow, in its order, and its shares
+  var prefFirst = 0u64
+  var shareGroup = 0u64
+  var shareAt = 0u64
+  var shareLen = 0u64
+  val allowed = stGet(st, ST_GROUPS)
+  while (x < end && n < 256u64) decreases (256u64 - n) {
+    n = n +% 1u64
+    val nx = extNext(st, x, end)
+    if (nx == EXT_BAD) { return A_DECODE_ERROR }
+    val t = rd16(st, x)
+    val l = rd16(st, x +% 2u64)
+    val d = x +% 4u64
+    if (t == EXT_SUPPORTED_VERSIONS) {
+      val vl = rd8(st, d)
+      if (l < 3u64 || vl != l -% 1u64 || (vl & 1u64) != 0u64) { return A_DECODE_ERROR }
+      for (i in 0u64 until vl / 2u64) { if (rd16(st, d +% 1u64 +% 2u64 *% i) == TLS13) { tls13 = true } }
+      seenV = true
+    } else if (t == EXT_SUPPORTED_GROUPS) {
+      val gl = rd16(st, d)
+      if (l < 4u64 || gl != l -% 2u64 || (gl & 1u64) != 0u64) { return A_DECODE_ERROR }
+      for (i in 0u64 until gl / 2u64) {
+        val g = rd16(st, d +% 2u64 +% 2u64 *% i)
+        if (prefFirst == 0u64 && (groupBit(g) & allowed) != 0u64) { prefFirst = g }
+      }
+      seenGroups = true
+    } else if (t == EXT_SIGNATURE_ALGORITHMS) {
+      val sl = rd16(st, d)
+      if (l < 4u64 || sl != l -% 2u64 || (sl & 1u64) != 0u64) { return A_DECODE_ERROR }
+      for (i in 0u64 until sl / 2u64) { if (rd16(st, d +% 2u64 +% 2u64 *% i) == SIG_ED25519) { ed25519 = true } }
+      seenSigs = true
+    } else if (t == EXT_KEY_SHARE) {
+      val kl = rd16(st, d)
+      if (l < 2u64 || kl != l -% 2u64) { return A_DECODE_ERROR }
+      var y = d +% 2u64
+      val kEnd = d +% l
+      var k = 0u64
+      var seenMask = 0u64
+      while (y < kEnd && k < 64u64) decreases (64u64 - k) {
+        k = k +% 1u64
+        if (kEnd - y < 4u64) { return A_DECODE_ERROR }
+        val g = rd16(st, y)
+        val el = rd16(st, y +% 2u64)
+        if (el == 0u64 || el > kEnd - y - 4u64) { return A_DECODE_ERROR }
+        val bit = groupBit(g)
+        if ((seenMask & bit) != 0u64) { return A_ILLEGAL_PARAMETER }   // a group twice
+        seenMask = seenMask | bit
+        if (shareGroup == 0u64 && (bit & allowed) != 0u64) {
+          shareGroup = g
+          shareAt = y +% 4u64
+          shareLen = el
+        }
+        y = y +% 4u64 +% el
+      }
+      if (y != kEnd) { return A_DECODE_ERROR }
+      shareCount = k
+      seenKs = true
+    } else if (t == EXT_PRE_SHARED_KEY) {
+      if (nx != end) { return A_ILLEGAL_PARAMETER }                // must be the last (§4.2.11)
+    } else if (t == EXT_EARLY_DATA) {
+      early = true
+    }
+    x = nx
+  }
+  if (!seenV || !tls13) { return A_PROTOCOL_VERSION }
+  if (ver < 0x0303u64) { return A_PROTOCOL_VERSION }
+  if (!compOk) { return A_ILLEGAL_PARAMETER }
+  if (!chacha) { return A_HANDSHAKE_FAILURE }
+  if (!seenSigs || !seenGroups || !seenKs) { return A_MISSING_EXTENSION }
+  if (!ed25519) { return A_HANDSHAKE_FAILURE }
+  if (phase == P_S_WAIT_CH2) {
+    // the second ClientHello: one share, for the group asked for (§4.1.2)
+    if (shareCount != 1u64 || shareGroup != stGet(st, ST_GROUP) || early) { return A_ILLEGAL_PARAMETER }
+    if (sidLen != stGet(st, ST_SID_LEN) || !bytesEq(st, sidAt, st, ST_SID, sidLen)) { return A_ILLEGAL_PARAMETER }
+  } else {
+    moveWithin(st, ST_CRANDOM, b +% 2u64, 32u64)
+    moveWithin(st, ST_SID, sidAt, sidLen)
+    stSet(st, ST_SID_LEN, sidLen)
+    if (early) { stSet(st, ST_SKIP_EARLY, EARLY_SKIP_MAX) }
+  }
+  if (shareGroup == 0u64) {
+    if (prefFirst == 0u64) { return A_HANDSHAKE_FAILURE }
+    if (phase == P_S_WAIT_CH2) { return A_ILLEGAL_PARAMETER }
+    return serverHelloRetry(st, wk, ks, m, ml, prefFirst)
+  }
+  thAddSt(st, m, ml +% 4u64)
+  val r = kexServer(st, ks, shareGroup, shareAt, shareLen)
+  if (r != OK) { return r }
+  stSet(st, ST_GROUP, shareGroup)
+  serverFlight(st, wk, ks)
+}
+
+// the fixed part of a ServerHello or HelloRetryRequest with random st[rnd, +32) (or the
+// HRR value), up to the extensions; the position of the extensions' length
+private fun putServerHelloHead(st: &Bytes, wk: &mut Bytes, hrr: Bool, lenAt: U64): U64 {
+  var p = put16(wk, lenAt +% 3u64, 0x0303u64)
+  if (hrr) {
+    for (i in 0u64 until 32u64) { p = put8(wk, p, HRR_RANDOM[i].toU64()) }
+  } else {
+    p = putSt(wk, p, st, ST_SRANDOM, 32u64)
+  }
+  val sl = stGet(st, ST_SID_LEN)
+  p = put8(wk, p, sl)
+  p = putSt(wk, p, st, ST_SID, sl)
+  p = put16(wk, p, CS_CHACHA20_POLY1305)
+  p = put8(wk, p, 0u64)
+  p
+}
+
+// HelloRetryRequest (§4.1.4) for group; the transcript restarts (§4.4.1)
+private fun serverHelloRetry(st: &mut Bytes, wk: &mut Bytes, ks: &Array<Secret<U8>, 3072>, m: U64, ml: U64, group: U64): U64 {
+  thAddSt(st, m, ml +% 4u64)
+  thHrrRestart(st)
+  wr8(wk, WK_MSG, HT_SERVER_HELLO)
+  var p = putServerHelloHead(st, wk, true, WK_MSG +% 1u64)
+  p = put16(wk, p, 12u64)
+  p = put16(wk, p, EXT_SUPPORTED_VERSIONS)
+  p = put16(wk, p, 2u64)
+  p = put16(wk, p, TLS13)
+  p = put16(wk, p, EXT_KEY_SHARE)
+  p = put16(wk, p, 2u64)
+  p = put16(wk, p, group)
+  val n = p -% WK_MSG
+  wr24be(wk, WK_MSG +% 1u64, n -% 4u64)
+  thAddWk(st, wk, WK_MSG, n)
+  if (!sendFlight(st, wk, ks, n)) { return A_INTERNAL_ERROR }
+  if (!sendCcs(st, wk, ks)) { return A_INTERNAL_ERROR }
+  setFlag(st, F_HRR)
+  stSet(st, ST_GROUP, group)
+  stSet(st, ST_PHASE, P_S_WAIT_CH2)
+  OK_BOUNDARY
+}
+
+// ServerHello, ChangeCipherSpec, then EncryptedExtensions, Certificate, CertificateVerify
+// and Finished under the server's handshake key; the application keys
+private fun serverFlight(st: &mut Bytes, wk: &mut Bytes, ks: &mut Array<Secret<U8>, 3072>): U64 {
+  val group = stGet(st, ST_GROUP)
+  val shareLen = if (group == GROUP_MLKEM) { MLKEM_SHARE_S } else { 32u64 }
+  wr8(wk, WK_MSG, HT_SERVER_HELLO)
+  var p = putServerHelloHead(st, wk, false, WK_MSG +% 1u64)
+  p = put16(wk, p, 6u64 +% 8u64 +% shareLen)
+  p = put16(wk, p, EXT_SUPPORTED_VERSIONS)
+  p = put16(wk, p, 2u64)
+  p = put16(wk, p, TLS13)
+  p = put16(wk, p, EXT_KEY_SHARE)
+  p = put16(wk, p, 4u64 +% shareLen)
+  p = put16(wk, p, group)
+  p = put16(wk, p, shareLen)
+  p = putSt(wk, p, st, ST_KS_PUB, shareLen)
+  val shn = p -% WK_MSG
+  wr24be(wk, WK_MSG +% 1u64, shn -% 4u64)
+  thAddWk(st, wk, WK_MSG, shn)
+  if (!sendFlight(st, wk, ks, shn)) { return A_INTERNAL_ERROR }
+  if (!sendCcs(st, wk, ks)) { return A_INTERNAL_ERROR }
+  if (!keyHandshake(st, ks)) { return A_INTERNAL_ERROR }
+  if (!installKeys(ks, KS_S_HS, KS_W_KEY, KS_W_IV)) { return A_INTERNAL_ERROR }
+  stSet(st, ST_WEPOCH, EPOCH_HS)
+  stSet(st, ST_WSEQ, 0u64)
+  if (!installKeys(ks, KS_C_HS, KS_R_KEY, KS_R_IV)) { return A_INTERNAL_ERROR }
+  stSet(st, ST_REPOCH, EPOCH_HS)
+  stSet(st, ST_RSEQ, 0u64)
+  // EncryptedExtensions: none
+  p = WK_MSG
+  p = put8(wk, p, HT_ENCRYPTED_EXTENSIONS)
+  p = put24(wk, p, 2u64)
+  p = put16(wk, p, 0u64)
+  // Certificate: empty context, one entry, no extensions
+  val cl = stGet(st, ST_CERT_LEN)
+  if (cl == 0u64 || cl > CERT_MAX) { return A_INTERNAL_ERROR }
+  p = put8(wk, p, HT_CERTIFICATE)
+  p = put24(wk, p, cl +% 9u64)
+  p = put8(wk, p, 0u64)
+  p = put24(wk, p, cl +% 5u64)
+  p = put24(wk, p, cl)
+  p = putSt(wk, p, st, ST_CERT, cl)
+  p = put16(wk, p, 0u64)
+  thAddWk(st, wk, WK_MSG, p -% WK_MSG)
+  // CertificateVerify: Ed25519 over the transcript through Certificate
+  signedContent(st, wk, true)
+  if (WK_SCR > wk.len || 130u64 > wk.len - WK_SCR) { return A_INTERNAL_ERROR }
+  var seed: Array<Secret<U8>, 32> = [0; 32]
+  for (i in 0u64 until 32u64) { seed[i] = if (KS_SIGN +% i < 3072u64) { ks[KS_SIGN +% i] } else { 0u8 } }
+  var pk: Array<U8, 32> = [0; 32]
+  for (i in 0u64 until 32u64) { pk[i] = rd8(st, ST_SIGN_PUB +% i).truncU8() }
+  var sig: Array<U8, 64> = [0; 64]
+  ed25519Sign(sig, seed, pk, wk.sub(WK_SCR, 130u64))
+  val cv = p
+  p = put8(wk, p, HT_CERTIFICATE_VERIFY)
+  p = put24(wk, p, 68u64)
+  p = put16(wk, p, SIG_ED25519)
+  p = put16(wk, p, 64u64)
+  for (i in 0u64 until 64u64) { p = put8(wk, p, sig[i].toU64()) }
+  thAddWk(st, wk, cv, p -% cv)
+  // Finished
+  val f = p
+  p = putFinished(st, wk, ks, KS_S_HS, p)
+  thAddWk(st, wk, f, p -% f)
+  if (!sendFlight(st, wk, ks, p -% WK_MSG)) { return A_INTERNAL_ERROR }
+  if (!keyApplication(st, ks)) { return A_INTERNAL_ERROR }
+  if (!installKeys(ks, KS_S_AP, KS_W_KEY, KS_W_IV)) { return A_INTERNAL_ERROR }
+  stSet(st, ST_WEPOCH, EPOCH_AP)
+  stSet(st, ST_WSEQ, 0u64)
+  stSet(st, ST_PHASE, P_S_WAIT_FIN)
+  OK_BOUNDARY
+}
+
+// the client's Finished; then application data both ways
+private fun serverFinished(st: &mut Bytes, ks: &mut Array<Secret<U8>, 3072>, m: U64, ml: U64): U64 {
+  if (ml != 32u64) { return A_DECODE_ERROR }
+  if (!finishedOk(st, ks, KS_C_HS, m +% 4u64)) { return A_DECRYPT_ERROR }
+  thAddSt(st, m, 36u64)
+  if (!installKeys(ks, KS_C_AP, KS_R_KEY, KS_R_IV)) { return A_INTERNAL_ERROR }
+  stSet(st, ST_REPOCH, EPOCH_AP)
+  stSet(st, ST_RSEQ, 0u64)
+  stSet(st, ST_SKIP_EARLY, 0u64)
+  setFlag(st, F_HS_DONE)
+  stSet(st, ST_PHASE, P_CONNECTED)
+  OK_BOUNDARY
+}
+
+// ---- after the handshake ----
+
+// KeyUpdate(request) under the current writing key, then the writing key moves on
+fun sendKeyUpdate(st: &mut Bytes, wk: &mut Bytes, ks: &mut Array<Secret<U8>, 3072>, request: U64): Bool {
+  var p = put8(wk, WK_MSG, HT_KEY_UPDATE)
+  p = put24(wk, p, 1u64)
+  p = put8(wk, p, request)
+  if (!sendFlight(st, wk, ks, 5u64)) { return false }
+  val own = if (stGet(st, ST_ROLE) == ROLE_CLIENT) { KS_C_AP } else { KS_S_AP }
+  if (!updateSecret(ks, own, KS_W_KEY, KS_W_IV)) { return false }
+  stSet(st, ST_WSEQ, 0u64)
+  true
+}
+
+// KeyUpdate (§4.6.3) from the peer: its key moves on; answered when it asks
+private fun peerKeyUpdate(st: &mut Bytes, wk: &mut Bytes, ks: &mut Array<Secret<U8>, 3072>, m: U64, ml: U64): U64 {
+  if (ml != 1u64) { return A_DECODE_ERROR }
+  val v = rd8(st, m +% 4u64)
+  if (v > 1u64) { return A_ILLEGAL_PARAMETER }
+  val count = stGet(st, ST_KU_COUNT) +% 1u64
+  if (count > KU_MAX) { return A_UNEXPECTED_MESSAGE }
+  stSet(st, ST_KU_COUNT, count)
+  val peer = if (stGet(st, ST_ROLE) == ROLE_CLIENT) { KS_S_AP } else { KS_C_AP }
+  if (!updateSecret(ks, peer, KS_R_KEY, KS_R_IV)) { return A_INTERNAL_ERROR }
+  stSet(st, ST_RSEQ, 0u64)
+  if (v == 1u64 && !hasFlag(st, F_CLOSED_SENT)) {
+    if (!sendKeyUpdate(st, wk, ks, 0u64)) { return A_INTERNAL_ERROR }
+  }
+  OK_BOUNDARY
+}
+
+// One complete handshake message at st[m, m + 4 + ml), for the phase we are in
+fun handleMessage(st: &mut Bytes, wk: &mut Bytes, ks: &mut Array<Secret<U8>, 3072>, m: U64, ml: U64): U64 {
+  val t = rd8(st, m)
+  val phase = stGet(st, ST_PHASE)
+  if (phase == P_CONNECTED) {
+    if (t == HT_KEY_UPDATE) { return peerKeyUpdate(st, wk, ks, m, ml) }
+    if (t == HT_NEW_SESSION_TICKET && stGet(st, ST_ROLE) == ROLE_CLIENT) { return OK }   // no resumption: ignored
+    return A_UNEXPECTED_MESSAGE
+  }
+  if (phase == P_C_WAIT_SH || phase == P_C_WAIT_SH2) {
+    if (t == HT_SERVER_HELLO) { return clientServerHello(st, wk, ks, m, ml) }
+  } else if (phase == P_C_WAIT_EE) {
+    if (t == HT_ENCRYPTED_EXTENSIONS) { return clientEncryptedExtensions(st, m, ml) }
+  } else if (phase == P_C_WAIT_CERT_CR) {
+    if (t == HT_CERTIFICATE_REQUEST) { return clientCertificateRequest(st, m, ml) }
+    if (t == HT_CERTIFICATE) { return clientCertificate(st, m, ml) }
+  } else if (phase == P_C_WAIT_CERT) {
+    if (t == HT_CERTIFICATE) { return clientCertificate(st, m, ml) }
+  } else if (phase == P_C_WAIT_CV) {
+    if (t == HT_CERTIFICATE_VERIFY) { return clientCertificateVerify(st, wk, m, ml) }
+  } else if (phase == P_C_WAIT_FIN) {
+    if (t == HT_FINISHED) { return clientFinished(st, wk, ks, m, ml) }
+  } else if (phase == P_S_WAIT_CH || phase == P_S_WAIT_CH2) {
+    if (t == HT_CLIENT_HELLO) { return serverClientHello(st, wk, ks, m, ml) }
+  } else if (phase == P_S_WAIT_FIN) {
+    if (t == HT_FINISHED) { return serverFinished(st, ks, m, ml) }
+  }
+  A_UNEXPECTED_MESSAGE
+}

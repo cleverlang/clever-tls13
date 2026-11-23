@@ -1,0 +1,193 @@
+package tls13
+
+// The exports: a TLS 1.3 client and server as a sans-I/O engine. The caller owns all
+// memory: a connection is three buffers of the sizes below (state and work, public; keys,
+// secret), and the caller supplies the randomness (ENTROPY_LEN bytes from a CSPRNG per
+// connection). Bytes from the peer go in with tls13_feed; bytes for the peer come out with
+// tls13_output; application data goes through tls13_write and tls13_read. Every export
+// is @noabort(strict): no input, buffer contents or call sequence makes it trap, allocate,
+// recurse or call the host.
+//
+// Results at or above TLS13_ERR (2^64 - 256) are errors:
+//   TLS13_ERR_ARG    a buffer is too small, or an argument out of range
+//   TLS13_ERR_STATE  not a connection, or not in a state for this call (closed, failed,
+//                    handshake not done)
+//   TLS13_ERR_CERT   the configured certificate or key is unusable
+
+const TLS13_ERR: U64 = 0xFFFFFFFFFFFFFF00u64
+const TLS13_ERR_ARG: U64 = 0xFFFFFFFFFFFFFF01u64
+const TLS13_ERR_STATE: U64 = 0xFFFFFFFFFFFFFF02u64
+const TLS13_ERR_CERT: U64 = 0xFFFFFFFFFFFFFF03u64
+
+@noabort(strict)
+export fun tls13_state_size(): U64 = ST_SIZE
+
+@noabort(strict)
+export fun tls13_work_size(): U64 = WK_SIZE
+
+@noabort(strict)
+export fun tls13_keys_size(): U64 = KS_SIZE
+
+@noabort(strict)
+export fun tls13_entropy_size(): U64 = ENTROPY_LEN
+
+private fun sized(st: &Bytes, wk: &Bytes): Bool = st.len >= ST_SIZE && wk.len >= WK_SIZE
+
+private fun live(st: &Bytes, wk: &Bytes): Bool = sized(st, wk) && stGet(st, ST_MAGIC) == STATE_MAGIC
+
+// a fresh state: zeros, the role, the entropy in the key store
+private fun reset(st: &mut Bytes, ks: &mut Array<Secret<U8>, 3072>, entropy: &Bytes, role: U64) {
+  for (i in 0u64 until 16384u64) { wr8(st, i, 0u64) }
+  for (i in 0u64 until 3072u64) { ks[i] = 0u8 }
+  for (i in 0u64 until 160u64) { ks[i] = rd8(entropy, i).truncU8() }
+  stSet(st, ST_ROLE, role)
+  thReset(st)
+  stSet(st, ST_MAGIC, STATE_MAGIC)
+}
+
+// A client. entropy: ENTROPY_LEN random bytes. server_name: the host name sent (SNI) and
+// checked against the certificate (empty: neither). anchor: the trusted certificate (DER),
+// a CA or the server's own. groups: 1 X25519, 2 X25519MLKEM768, 3 both; shares: the
+// groups to send key shares for at once (non-empty, within groups; the others cost a
+// HelloRetryRequest if the server picks them). now: Unix time for the certificate's
+// validity period (0: not checked). The ClientHello is in the output. 0, or an error.
+@noabort(strict)
+export fun tls13_client_new(st: &mut Bytes, wk: &mut Bytes, ks: &mut Array<Secret<U8>, 3072>, entropy: &Bytes,
+  server_name: &Bytes, anchor: &Bytes, groups: U64, shares: U64, now: U64): U64 {
+  if (!sized(st, wk) || entropy.len < ENTROPY_LEN || server_name.len > SNI_MAX || anchor.len > CERT_MAX) {
+    return TLS13_ERR_ARG
+  }
+  if (groups == 0u64 || groups > 3u64 || shares == 0u64 || (shares & ~groups) != 0u64) { return TLS13_ERR_ARG }
+  reset(st, ks, entropy, ROLE_CLIENT)
+  copyIn(st, ST_CERT, anchor, 0u64, anchor.len)
+  stSet(st, ST_CERT_LEN, anchor.len)
+  if (!certParse(st, ST_CERT, anchor.len).ok) {
+    stSet(st, ST_MAGIC, 0u64)
+    return TLS13_ERR_CERT
+  }
+  copyIn(st, ST_SNI, server_name, 0u64, server_name.len)
+  stSet(st, ST_SNI_LEN, server_name.len)
+  if (server_name.len > 0u64) { setFlag(st, F_SNI_SENT) }
+  stSet(st, ST_GROUPS, groups)
+  stSet(st, ST_SHARES, shares)
+  stSet(st, ST_NOW, now)
+  for (i in 0u64 until 32u64) {
+    wr8(st, ST_CRANDOM +% i, declassify(ks[KS_ENTROPY +% i]).toU64())        // sent: public
+    wr8(st, ST_SID +% i, declassify(ks[KS_ENTROPY +% 32u64 +% i]).toU64())
+    ks[KS_X25519 +% i] = ks[KS_ENTROPY +% 64u64 +% i]
+  }
+  stSet(st, ST_SID_LEN, 32u64)
+  kexClientX25519(st, ks)
+  if ((shares & G_MLKEM) != 0u64) { kexClientMlkem(st, ks) }
+  val r = clientStart(st, wk, ks)
+  if (r != OK) {
+    stSet(st, ST_MAGIC, 0u64)
+    return TLS13_ERR_STATE
+  }
+  0u64
+}
+
+// A server. entropy: ENTROPY_LEN random bytes. cert: its certificate (DER) with an Ed25519
+// key; seed: that key's 32-byte private seed (RFC 8032). groups: those it accepts (1
+// X25519, 2 X25519MLKEM768, 3 both); it takes the client's first share in an accepted
+// group, else asks (HelloRetryRequest) for the client's first accepted group. 0, or an
+// error.
+@noabort(strict)
+export fun tls13_server_new(st: &mut Bytes, wk: &mut Bytes, ks: &mut Array<Secret<U8>, 3072>, entropy: &Bytes,
+  cert: &Bytes, seed: &Array<Secret<U8>, 32>, groups: U64): U64 {
+  if (!sized(st, wk) || entropy.len < ENTROPY_LEN || cert.len == 0u64 || cert.len > CERT_MAX) { return TLS13_ERR_ARG }
+  if (groups == 0u64 || groups > 3u64) { return TLS13_ERR_ARG }
+  reset(st, ks, entropy, ROLE_SERVER)
+  copyIn(st, ST_CERT, cert, 0u64, cert.len)
+  stSet(st, ST_CERT_LEN, cert.len)
+  // the certificate's key must be the seed's
+  val c = certParse(st, ST_CERT, cert.len)
+  var pk: Array<U8, 32> = [0; 32]
+  ed25519PublicKey(pk, seed)
+  if (!c.ok || c.keyAlg != KEY_ED25519 || !bytesEq(st, c.keyAt, pk, 0u64, 32u64)) {
+    stSet(st, ST_MAGIC, 0u64)
+    return TLS13_ERR_CERT
+  }
+  for (i in 0u64 until 32u64) {
+    ks[KS_SIGN +% i] = seed[i]
+    wr8(st, ST_SIGN_PUB +% i, pk[i].toU64())
+    wr8(st, ST_SRANDOM +% i, declassify(ks[KS_ENTROPY +% i]).toU64())
+    ks[KS_X25519 +% i] = ks[KS_ENTROPY +% 64u64 +% i]
+  }
+  stSet(st, ST_GROUPS, groups)
+  stSet(st, ST_PHASE, P_S_WAIT_CH)
+  0u64
+}
+
+// Bytes received from the peer: the bytes taken (fewer than given when application data
+// waits to be read, the output needs draining, or the connection is closed or failed:
+// see tls13_status), or an error
+@noabort(strict)
+export fun tls13_feed(st: &mut Bytes, wk: &mut Bytes, ks: &mut Array<Secret<U8>, 3072>, input: &Bytes): U64 {
+  if (!live(st, wk)) { return TLS13_ERR_STATE }
+  connFeed(st, wk, ks, input)
+}
+
+// Bytes to send to the peer, as many as fit in out: the bytes given, or an error
+@noabort(strict)
+export fun tls13_output(st: &mut Bytes, wk: &Bytes, out: &mut Bytes): U64 {
+  if (!live(st, wk)) { return TLS13_ERR_STATE }
+  connTake(st, out)
+}
+
+// The bytes waiting to be sent
+@noabort(strict)
+export fun tls13_pending(st: &Bytes, wk: &Bytes): U64 {
+  if (!live(st, wk)) { return TLS13_ERR_STATE }
+  stGet(st, ST_OUT_LEN)
+}
+
+// Application data received, as much as fits in out: the bytes given (0: none waiting),
+// or an error
+@noabort(strict)
+export fun tls13_read(st: &mut Bytes, wk: &Bytes, out: &mut Bytes): U64 {
+  if (!live(st, wk)) { return TLS13_ERR_STATE }
+  connRead(st, wk, out)
+}
+
+// Application data to send, once the handshake is done: the bytes taken into records
+// (fewer than given when the output is full: drain it and write the rest), or an error
+@noabort(strict)
+export fun tls13_write(st: &mut Bytes, wk: &mut Bytes, ks: &Array<Secret<U8>, 3072>, msg: &Bytes): U64 {
+  if (!live(st, wk)) { return TLS13_ERR_STATE }
+  if (!hasFlag(st, F_HS_DONE) || hasFlag(st, F_FAILED) || hasFlag(st, F_CLOSED_SENT)) { return TLS13_ERR_STATE }
+  connWrite(st, wk, ks, msg)
+}
+
+// KeyUpdate (request: 1 asks the peer to update its key too): 0, or an error
+@noabort(strict)
+export fun tls13_key_update(st: &mut Bytes, wk: &mut Bytes, ks: &mut Array<Secret<U8>, 3072>, request: U64): U64 {
+  if (!live(st, wk) || request > 1u64) { return TLS13_ERR_ARG }
+  if (!hasFlag(st, F_HS_DONE) || hasFlag(st, F_FAILED) || hasFlag(st, F_CLOSED_SENT)) { return TLS13_ERR_STATE }
+  if (OUT_MAX -% stGet(st, ST_OUT_LEN) < 64u64 || stGet(st, ST_OUT_LEN) > OUT_MAX) { return TLS13_ERR_STATE }
+  if (!sendKeyUpdate(st, wk, ks, request)) { return TLS13_ERR_STATE }
+  0u64
+}
+
+// close_notify: 0, or an error
+@noabort(strict)
+export fun tls13_close(st: &mut Bytes, wk: &mut Bytes, ks: &Array<Secret<U8>, 3072>): U64 {
+  if (!live(st, wk)) { return TLS13_ERR_STATE }
+  if (hasFlag(st, F_FAILED)) { return TLS13_ERR_STATE }
+  if (!connClose(st, wk, ks)) { return TLS13_ERR_STATE }
+  0u64
+}
+
+// The state: bit 0 handshake done, bit 1 close_notify received, bit 2 close_notify sent,
+// bit 3 failed (fatal alert sent or received), bit 4 a HelloRetryRequest happened, bit 5
+// application data waiting to be read; bits 8..16 the alert (sent: its description;
+// received: 256 + it); bits 24..40 the negotiated group; bits 40..56 the server's
+// signature scheme (client). An error when not a connection.
+@noabort(strict)
+export fun tls13_status(st: &Bytes, wk: &Bytes): U64 {
+  if (!live(st, wk)) { return TLS13_ERR_STATE }
+  val f = stGet(st, ST_FLAGS)
+  val waiting = stGet(st, ST_APP_LEN) > stGet(st, ST_APP_POS)
+  (f & 31u64) | (if (waiting) { 32u64 } else { 0u64 }) | ((stGet(st, ST_ALERT) & 0x1FFu64) << 8) |
+    ((stGet(st, ST_GROUP) & 0xFFFFu64) << 24) | ((stGet(st, ST_PEER_SIG) & 0xFFFFu64) << 40)
+}

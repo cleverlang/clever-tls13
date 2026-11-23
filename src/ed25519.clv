@@ -492,7 +492,7 @@ fun scReduce(x: Array<U64, 8>): Array<U64, 4> {
 // are stored as two's-complement bytes (w <= 8).
 inline fun scNaf(naf: &mut Array<U8, 256>, k: Array<U64, 4>, w: U32) {
   val x: Array<U64, 5> = [k[0], k[1], k[2], k[3], 0]
-  val window = 1u64 << w
+  val window = 1u64 << (w & 63u32)          // (clever-tls13: w <= 8 at every call)
   var next = 0u32
   var carry = 0u64
   for (pos in 0u32 until 256) {
@@ -503,7 +503,7 @@ inline fun scNaf(naf: &mut Array<U8, 256>, k: Array<U64, 4>, w: U32) {
       // (clever-tls13: wrapping arithmetic, ranges checked by hand: pos < 256, w <= 8)
       val bits =
         if (bit < 64u32 -% w || idx >= 4u32) { x[idx & 3u32] >> bit } else {
-          (x[idx & 3u32] >> bit) | (x[(idx & 3u32) +% 1u32] << (64u32 -% bit))
+          (x[idx & 3u32] >> bit) | (x[(idx & 3u32) +% 1u32] << ((64u32 -% bit) & 63u32))
         }
       val win = carry +% (bits & (window -% 1u64))
       if ((win & 1) == 0) {
@@ -582,9 +582,10 @@ inline fun edSub(p: P3, n: PN): P1 {
 
 // p + (2 i + 1) B and p - (2 i + 1) B from the table of affine multiples, i < 64.
 inline fun edAddB(p: P3, i: U64): P1 {
-  val ypx = feLoad(B_ODD.sub(15 * i, 5))
-  val ymx = feLoad(B_ODD.sub(15 * i + 5, 5))
-  val xy2d = feLoad(B_ODD.sub(15 * i + 10, 5))
+  val j = i & 63u64                          // (clever-tls13: i < 64 at every call)
+  val ypx = feLoad(B_ODD.sub(15u64 * j, 5u64))
+  val ymx = feLoad(B_ODD.sub(15u64 * j + 5u64, 5u64))
+  val xy2d = feLoad(B_ODD.sub(15u64 * j + 10u64, 5u64))
   val pp = feMul(feAdd(p.y, p.x), ypx)
   val mm = feMul(feSubLazy(p.y, p.x), ymx)
   val tt = feMul(p.t, xy2d)
@@ -593,9 +594,10 @@ inline fun edAddB(p: P3, i: U64): P1 {
 }
 
 inline fun edSubB(p: P3, i: U64): P1 {
-  val ypx = feLoad(B_ODD.sub(15 * i, 5))
-  val ymx = feLoad(B_ODD.sub(15 * i + 5, 5))
-  val xy2d = feLoad(B_ODD.sub(15 * i + 10, 5))
+  val j = i & 63u64                          // (clever-tls13: i < 64 at every call)
+  val ypx = feLoad(B_ODD.sub(15u64 * j, 5u64))
+  val ymx = feLoad(B_ODD.sub(15u64 * j + 5u64, 5u64))
+  val xy2d = feLoad(B_ODD.sub(15u64 * j + 10u64, 5u64))
   val pm = feMul(feAdd(p.y, p.x), ymx)
   val mp = feMul(feSubLazy(p.y, p.x), ypx)
   val tt = feMul(p.t, xy2d)

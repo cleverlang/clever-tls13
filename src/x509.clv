@@ -1,0 +1,427 @@
+package tls13
+
+// X.509 v3 (RFC 5280), as much as a client pinning one trust anchor needs: a strict DER
+// reader, the fields of a certificate, and the checks on the server's end-entity
+// certificate. The trust model is one configured certificate (a CA, or the server's own
+// certificate pinned): the end-entity certificate must be that certificate, or be issued
+// by it (its issuer the anchor's subject, byte for byte, and its signature the anchor's
+// key's: Ed25519, or ECDSA P-256 with SHA-256). Intermediate certificates are not
+// followed. Checked on the end-entity certificate: version 3, the inner and outer
+// signature algorithms equal, the validity period (when the caller gives a time), the
+// server name against the subjectAltName dNSNames (exact, case-insensitive, or a
+// wildcard as the whole leftmost label), keyUsage (digitalSignature) and extKeyUsage
+// (serverAuth) when present, and no critical extension it does not know. Its key must be
+// Ed25519 or P-256 (uncompressed). Everything here is public data.
+
+const KEY_ED25519: U64 = 1u64
+const KEY_P256: U64 = 2u64
+
+const DER_BAD: U64 = 0xFFFFFFFFFFFFFFFFu64
+
+// The DER header of the element at b[p, end): tag << 56 | header length << 48 | content
+// length, or DER_BAD unless it is a low tag number with a definite, minimally encoded
+// length of at most three bytes whose content ends by `end`.
+fun derAt(b: &Bytes, p: U64, end: U64): U64 {
+  if (end > b.len || p >= end || end - p < 2u64) { return DER_BAD }
+  val tag = rd8(b, p)
+  if ((tag & 0x1Fu64) == 0x1Fu64) { return DER_BAD }
+  val l0 = rd8(b, p +% 1u64)
+  var hlen = 2u64
+  var clen = 0u64
+  if (l0 < 0x80u64) {
+    clen = l0
+  } else if (l0 == 0x81u64) {
+    clen = rd8(b, p +% 2u64)
+    hlen = 3u64
+    if (clen < 0x80u64) { return DER_BAD }
+  } else if (l0 == 0x82u64) {
+    clen = rd16(b, p +% 2u64)
+    hlen = 4u64
+    if (clen < 0x100u64) { return DER_BAD }
+  } else if (l0 == 0x83u64) {
+    clen = rd24(b, p +% 2u64)
+    hlen = 5u64
+    if (clen < 0x10000u64) { return DER_BAD }
+  } else {
+    return DER_BAD
+  }
+  if (end - p < hlen || clen > end - p - hlen) { return DER_BAD }
+  (tag << 56) | (hlen << 48) | clen
+}
+
+inline fun derTag(h: U64): U64 = h >> 56
+inline fun derHdr(h: U64): U64 = (h >> 48) & 255u64
+inline fun derLen(h: U64): U64 = h & 0xFFFFFFFFFFFFu64
+// one past the element at p
+inline fun derEnd(p: U64, h: U64): U64 = p +% derHdr(h) +% derLen(h)
+
+// The algorithm identifiers and key headers this file accepts, as their exact DER bytes.
+private const ALG_ED25519: Array<U8, 7> = [0x30u8, 0x05u8, 0x06u8, 0x03u8, 0x2bu8, 0x65u8, 0x70u8]
+private const ALG_ECDSA_SHA256: Array<U8, 12> = [0x30u8, 0x0au8, 0x06u8, 0x08u8, 0x2au8, 0x86u8, 0x48u8,
+  0xceu8, 0x3du8, 0x04u8, 0x03u8, 0x02u8]
+private const SPKI_P256_ALG: Array<U8, 21> = [0x30u8, 0x13u8, 0x06u8, 0x07u8, 0x2au8, 0x86u8, 0x48u8,
+  0xceu8, 0x3du8, 0x02u8, 0x01u8, 0x06u8, 0x08u8, 0x2au8, 0x86u8, 0x48u8, 0xceu8, 0x3du8, 0x03u8,
+  0x01u8, 0x07u8]
+// extension OIDs (the OID's content bytes, after 06 len)
+private const OID_SAN: Array<U8, 3> = [0x55u8, 0x1du8, 0x11u8]              // 2.5.29.17
+private const OID_KU: Array<U8, 3> = [0x55u8, 0x1du8, 0x0fu8]               // 2.5.29.15
+private const OID_EKU: Array<U8, 3> = [0x55u8, 0x1du8, 0x25u8]              // 2.5.29.37
+private const OID_BC: Array<U8, 3> = [0x55u8, 0x1du8, 0x13u8]               // 2.5.29.19
+private const OID_SKI: Array<U8, 3> = [0x55u8, 0x1du8, 0x0eu8]              // 2.5.29.14
+private const OID_AKI: Array<U8, 3> = [0x55u8, 0x1du8, 0x23u8]              // 2.5.29.35
+private const OID_SERVER_AUTH: Array<U8, 8> = [0x2bu8, 0x06u8, 0x01u8, 0x05u8, 0x05u8, 0x07u8, 0x03u8, 0x01u8]
+private const OID_ANY_EKU: Array<U8, 4> = [0x55u8, 0x1du8, 0x25u8, 0x00u8]
+
+// b[p, p + n) == c
+private fun eqConst(b: &Bytes, p: U64, n: U64, c: &Bytes): Bool = n == c.len && bytesEq(b, p, c, 0u64, n)
+
+// What certParse finds. Offsets are into the parsed buffer; a missing part has length 0.
+data Cert(
+  val ok: Bool,
+  val tbsAt: U64, val tbsLen: U64,           // tbsCertificate, with its header (the signed bytes)
+  val issuerAt: U64, val issuerLen: U64,     // the issuer Name, with its header
+  val subjectAt: U64, val subjectLen: U64,
+  val notBefore: U64, val notAfter: U64,     // Unix seconds
+  val keyAlg: U64, val keyAt: U64,           // KEY_*, and the key: 32 bytes, or 65 (04 || x || y)
+  val sigAlg: U64, val sigAt: U64, val sigLen: U64,   // KEY_* of the signature algorithm, its bytes
+  val sanAt: U64, val sanLen: U64,           // the subjectAltName GeneralNames' content
+  val usageOk: Bool                          // keyUsage and extKeyUsage allow a TLS server
+)
+
+private fun noCert(): Cert = Cert(false, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64,
+  0u64, 0u64, 0u64, 0u64, false)
+
+// Two decimal digits at b[p], or 100 when either is not a digit
+private fun dig2(b: &Bytes, p: U64): U64 {
+  val a = rd8(b, p)
+  val c = rd8(b, p +% 1u64)
+  if (a < 48u64 || a > 57u64 || c < 48u64 || c > 57u64) { return 100u64 }
+  (a - 48u64) *% 10u64 +% (c - 48u64)
+}
+
+// Days from 1970-01-01 to y-m-d (proleptic Gregorian; y >= 1970)
+private fun daysFromCivil(y0: U64, m: U64, d: U64): U64 {
+  val y = if (m <= 2u64) { y0 -% 1u64 } else { y0 }
+  val era = y / 400u64
+  val yoe = y -% era *% 400u64
+  val mp = if (m > 2u64) { m -% 3u64 } else { m +% 9u64 }
+  val doy = (153u64 *% mp +% 2u64) / 5u64 +% d -% 1u64
+  val doe = yoe *% 365u64 +% yoe / 4u64 -% yoe / 100u64 +% doy
+  era *% 146097u64 +% doe -% 719468u64
+}
+
+// A Time (UTCTime YYMMDDHHMMSSZ or GeneralizedTime YYYYMMDDHHMMSSZ, RFC 5280 §4.1.2.5)
+// in Unix seconds; DER_BAD when malformed or before 1970
+private fun derTime(b: &Bytes, p: U64, end: U64): U64 {
+  val h = derAt(b, p, end)
+  if (h == DER_BAD) { return DER_BAD }
+  val c = p +% derHdr(h)
+  var y = 0u64
+  var q = c
+  if (derTag(h) == 0x17u64 && derLen(h) == 13u64) {
+    val yy = dig2(b, c)
+    if (yy >= 100u64) { return DER_BAD }
+    y = if (yy >= 50u64) { 1900u64 +% yy } else { 2000u64 +% yy }
+    q = c +% 2u64
+  } else if (derTag(h) == 0x18u64 && derLen(h) == 15u64) {
+    val y1 = dig2(b, c)
+    val y2 = dig2(b, c +% 2u64)
+    if (y1 >= 100u64 || y2 >= 100u64) { return DER_BAD }
+    y = y1 *% 100u64 +% y2
+    q = c +% 4u64
+  } else {
+    return DER_BAD
+  }
+  val mo = dig2(b, q)
+  val d = dig2(b, q +% 2u64)
+  val hh = dig2(b, q +% 4u64)
+  val mi = dig2(b, q +% 6u64)
+  val ss = dig2(b, q +% 8u64)
+  if (rd8(b, q +% 10u64) != 90u64) { return DER_BAD }   // 'Z'
+  if (y < 1970u64 || mo < 1u64 || mo > 12u64 || d < 1u64 || d > 31u64 || hh > 23u64 || mi > 59u64 || ss > 59u64) {
+    return DER_BAD
+  }
+  daysFromCivil(y, mo, d) *% 86400u64 +% hh *% 3600u64 +% mi *% 60u64 +% ss
+}
+
+// A signature AlgorithmIdentifier: KEY_ED25519, KEY_P256 (ecdsa-with-SHA256), or 0
+private fun sigAlgOf(b: &Bytes, p: U64, n: U64): U64 =
+  if (eqConst(b, p, n, ALG_ED25519)) { KEY_ED25519 }
+  else if (eqConst(b, p, n, ALG_ECDSA_SHA256)) { KEY_P256 }
+  else { 0u64 }
+
+// keyUsage (a BIT STRING): digitalSignature (bit 0) set
+private fun kuAllows(b: &Bytes, p: U64, end: U64): Bool {
+  val h = derAt(b, p, end)
+  if (h == DER_BAD || derTag(h) != 0x03u64 || derLen(h) < 2u64) { return false }
+  (rd8(b, p +% derHdr(h) +% 1u64) & 0x80u64) != 0u64
+}
+
+// extKeyUsage (a SEQUENCE OF OID): serverAuth or anyExtendedKeyUsage among them
+private fun ekuAllows(b: &Bytes, p: U64, end: U64): Bool {
+  val h = derAt(b, p, end)
+  if (h == DER_BAD || derTag(h) != 0x30u64) { return false }
+  var q = p +% derHdr(h)
+  val e = derEnd(p, h)
+  var found = false
+  var guard = 0u64
+  while (q < e && guard < 64u64) decreases (64u64 - guard) {
+    guard = guard +% 1u64
+    val o = derAt(b, q, e)
+    if (o == DER_BAD || derTag(o) != 0x06u64) { return false }
+    val oc = q +% derHdr(o)
+    if (eqConst(b, oc, derLen(o), OID_SERVER_AUTH) || eqConst(b, oc, derLen(o), OID_ANY_EKU)) { found = true }
+    q = derEnd(q, o)
+  }
+  found && q == e
+}
+
+// The parts of the certificate b[c, c + n) (one DER element, nothing after it)
+fun certParse(b: &Bytes, c: U64, n: U64): Cert {
+  val bad = noCert()
+  if (c > b.len || n > b.len - c) { return bad }
+  val end = c +% n
+  val ch = derAt(b, c, end)
+  if (ch == DER_BAD || derTag(ch) != 0x30u64 || derEnd(c, ch) != end) { return bad }
+  // tbsCertificate
+  val t = c +% derHdr(ch)
+  val th = derAt(b, t, end)
+  if (th == DER_BAD || derTag(th) != 0x30u64) { return bad }
+  val tEnd = derEnd(t, th)
+  var q = t +% derHdr(th)
+  // version [0] EXPLICIT INTEGER 2
+  val vh = derAt(b, q, tEnd)
+  if (vh == DER_BAD || derTag(vh) != 0xA0u64 || derLen(vh) != 3u64) { return bad }
+  if (rd8(b, q +% 2u64) != 2u64 || rd8(b, q +% 3u64) != 1u64 || rd8(b, q +% 4u64) != 2u64) { return bad }
+  q = derEnd(q, vh)
+  // serialNumber
+  val sn = derAt(b, q, tEnd)
+  if (sn == DER_BAD || derTag(sn) != 0x02u64 || derLen(sn) == 0u64 || derLen(sn) > 21u64) { return bad }
+  q = derEnd(q, sn)
+  // signature AlgorithmIdentifier (inner)
+  val ia = derAt(b, q, tEnd)
+  if (ia == DER_BAD || derTag(ia) != 0x30u64) { return bad }
+  val innerAt = q
+  val innerLen = derHdr(ia) +% derLen(ia)
+  q = derEnd(q, ia)
+  // issuer
+  val ih = derAt(b, q, tEnd)
+  if (ih == DER_BAD || derTag(ih) != 0x30u64) { return bad }
+  val issuerAt = q
+  val issuerLen = derHdr(ih) +% derLen(ih)
+  q = derEnd(q, ih)
+  // validity
+  val vd = derAt(b, q, tEnd)
+  if (vd == DER_BAD || derTag(vd) != 0x30u64) { return bad }
+  val vEnd = derEnd(q, vd)
+  val nb = derTime(b, q +% derHdr(vd), vEnd)
+  if (nb == DER_BAD) { return bad }
+  val nbh = derAt(b, q +% derHdr(vd), vEnd)
+  val naAt = derEnd(q +% derHdr(vd), nbh)
+  val na = derTime(b, naAt, vEnd)
+  if (na == DER_BAD || derEnd(naAt, derAt(b, naAt, vEnd)) != vEnd) { return bad }
+  q = vEnd
+  // subject
+  val sh = derAt(b, q, tEnd)
+  if (sh == DER_BAD || derTag(sh) != 0x30u64) { return bad }
+  val subjectAt = q
+  val subjectLen = derHdr(sh) +% derLen(sh)
+  q = derEnd(q, sh)
+  // subjectPublicKeyInfo
+  val kh = derAt(b, q, tEnd)
+  if (kh == DER_BAD || derTag(kh) != 0x30u64) { return bad }
+  val kEnd = derEnd(q, kh)
+  val ka = q +% derHdr(kh)
+  val kah = derAt(b, ka, kEnd)
+  if (kah == DER_BAD || derTag(kah) != 0x30u64) { return bad }
+  val kbit = derEnd(ka, kah)
+  val kbh = derAt(b, kbit, kEnd)
+  if (kbh == DER_BAD || derTag(kbh) != 0x03u64 || derEnd(kbit, kbh) != kEnd) { return bad }
+  val kc = kbit +% derHdr(kbh)
+  var keyAlg = 0u64
+  var keyAt = 0u64
+  if (eqConst(b, ka, derHdr(kah) +% derLen(kah), ALG_ED25519) && derLen(kbh) == 33u64 && rd8(b, kc) == 0u64) {
+    keyAlg = KEY_ED25519
+    keyAt = kc +% 1u64
+  } else if (eqConst(b, ka, derHdr(kah) +% derLen(kah), SPKI_P256_ALG) && derLen(kbh) == 66u64 &&
+      rd8(b, kc) == 0u64 && rd8(b, kc +% 1u64) == 4u64) {
+    keyAlg = KEY_P256
+    keyAt = kc +% 1u64
+  }
+  q = kEnd
+  // issuerUniqueID [1], subjectUniqueID [2] (skipped), extensions [3]
+  var sanAt = 0u64
+  var sanLen = 0u64
+  var usageOk = true
+  var guard = 0u64
+  while (q < tEnd && guard < 4u64) decreases (4u64 - guard) {
+    guard = guard +% 1u64
+    val xh = derAt(b, q, tEnd)
+    if (xh == DER_BAD) { return bad }
+    val tag = derTag(xh)
+    if (tag == 0x81u64 || tag == 0x82u64) {
+      q = derEnd(q, xh)
+    } else if (tag == 0xA3u64) {
+      val xEnd = derEnd(q, xh)
+      val lh = derAt(b, q +% derHdr(xh), xEnd)
+      if (lh == DER_BAD || derTag(lh) != 0x30u64 || derEnd(q +% derHdr(xh), lh) != xEnd) { return bad }
+      var e = q +% derHdr(xh) +% derHdr(lh)
+      var count = 0u64
+      while (e < xEnd && count < 64u64) decreases (64u64 - count) {
+        count = count +% 1u64
+        val eh = derAt(b, e, xEnd)
+        if (eh == DER_BAD || derTag(eh) != 0x30u64) { return bad }
+        val eEnd = derEnd(e, eh)
+        val oAt = e +% derHdr(eh)
+        val oh = derAt(b, oAt, eEnd)
+        if (oh == DER_BAD || derTag(oh) != 0x06u64) { return bad }
+        var r = derEnd(oAt, oh)
+        var critical = false
+        val bh = derAt(b, r, eEnd)
+        if (bh == DER_BAD) { return bad }
+        if (derTag(bh) == 0x01u64) {
+          if (derLen(bh) != 1u64 || rd8(b, r +% 2u64) != 0xFFu64) { return bad }   // DER: only TRUE is encoded
+          critical = true
+          r = derEnd(r, bh)
+        }
+        val vh2 = derAt(b, r, eEnd)
+        if (vh2 == DER_BAD || derTag(vh2) != 0x04u64 || derEnd(r, vh2) != eEnd) { return bad }
+        val v = r +% derHdr(vh2)
+        val vEnd2 = eEnd
+        val oc = oAt +% derHdr(oh)
+        val ol = derLen(oh)
+        if (eqConst(b, oc, ol, OID_SAN)) {
+          val gh = derAt(b, v, vEnd2)
+          if (gh == DER_BAD || derTag(gh) != 0x30u64 || derEnd(v, gh) != vEnd2) { return bad }
+          sanAt = v +% derHdr(gh)
+          sanLen = derLen(gh)
+        } else if (eqConst(b, oc, ol, OID_KU)) {
+          if (!kuAllows(b, v, vEnd2)) { usageOk = false }
+        } else if (eqConst(b, oc, ol, OID_EKU)) {
+          if (!ekuAllows(b, v, vEnd2)) { usageOk = false }
+        } else if (eqConst(b, oc, ol, OID_BC) || eqConst(b, oc, ol, OID_SKI) || eqConst(b, oc, ol, OID_AKI)) {
+          // known, nothing to check for an end-entity certificate pinned to its issuer
+        } else if (critical) {
+          usageOk = false                              // a critical extension not understood
+        }
+        e = eEnd
+      }
+      if (e != xEnd) { return bad }
+      q = xEnd
+    } else {
+      return bad
+    }
+  }
+  if (q != tEnd) { return bad }
+  // signatureAlgorithm (outer) == the inner one, signatureValue
+  val oa = derAt(b, tEnd, end)
+  if (oa == DER_BAD || derTag(oa) != 0x30u64) { return bad }
+  val outerLen = derHdr(oa) +% derLen(oa)
+  if (outerLen != innerLen || !bytesEq(b, tEnd, b, innerAt, outerLen)) { return bad }
+  val sigAlg = sigAlgOf(b, tEnd, outerLen)
+  val sv = derEnd(tEnd, oa)
+  val svh = derAt(b, sv, end)
+  if (svh == DER_BAD || derTag(svh) != 0x03u64 || derEnd(sv, svh) != end || derLen(svh) < 2u64) { return bad }
+  if (rd8(b, sv +% derHdr(svh)) != 0u64) { return bad }   // no unused bits
+  Cert(true, t, derHdr(th) +% derLen(th), issuerAt, issuerLen, subjectAt, subjectLen, nb, na, keyAlg, keyAt,
+    sigAlg, sv +% derHdr(svh) +% 1u64, derLen(svh) -% 1u64, sanAt, sanLen, usageOk)
+}
+
+// An ECDSA-Sig-Value (SEQUENCE { r INTEGER, s INTEGER }, strict DER, both positive and
+// below 2^256) at b[p, p + n) into r and s, big-endian, left-padded
+fun ecdsaSigParse(r: &mut Array<U8, 32>, s: &mut Array<U8, 32>, b: &Bytes, p: U64, n: U64): Bool {
+  if (p > b.len || n > b.len - p) { return false }
+  val end = p +% n
+  val h = derAt(b, p, end)
+  if (h == DER_BAD || derTag(h) != 0x30u64 || derEnd(p, h) != end) { return false }
+  val ra = p +% derHdr(h)
+  val rh = derAt(b, ra, end)
+  if (rh == DER_BAD || !derInt32(r, b, ra, rh)) { return false }
+  val sa = derEnd(ra, rh)
+  val sh = derAt(b, sa, end)
+  if (sh == DER_BAD || derEnd(sa, sh) != end) { return false }
+  derInt32(s, b, sa, sh)
+}
+
+private fun derInt32(out: &mut Array<U8, 32>, b: &Bytes, p: U64, h: U64): Bool {
+  val n = derLen(h)
+  if (derTag(h) != 0x02u64 || n == 0u64 || n > 33u64) { return false }
+  val c = p +% derHdr(h)
+  val first = rd8(b, c)
+  if ((first & 0x80u64) != 0u64) { return false }                                  // negative
+  if (n > 1u64 && first == 0u64 && (rd8(b, c +% 1u64) & 0x80u64) == 0u64) { return false }   // not minimal
+  if (n == 33u64 && first != 0u64) { return false }
+  out.fill(0u8)
+  for (i in 0u64 until 32u64) {
+    if (i < n) { out[31u64 - i] = rd8(b, c +% n -% 1u64 -% i).truncU8() }
+  }
+  true
+}
+
+// ASCII lowercase
+private inline fun lower(x: U64): U64 = if (x >= 65u64 && x <= 90u64) { x +% 32u64 } else { x }
+
+// The dNSName d (b[d, d + dn)) matches the host name h (b[hn, hn + hl)): equal ignoring
+// ASCII case, or d = "*." + rest with h = label + "." + rest for one non-empty label
+private fun dnsMatch(b: &Bytes, d: U64, dn: U64, h: U64, hl: U64): Bool {
+  if (dn == 0u64 || hl == 0u64 || dn > 255u64 || hl > 255u64) { return false }
+  if (dn == hl) {
+    var diff = 0u64
+    for (i in 0u64 until dn) { diff = diff | (lower(rd8(b, d +% i)) ^ lower(rd8(b, h +% i))) }
+    if (diff == 0u64) { return true }
+  }
+  if (dn < 3u64 || rd8(b, d) != 42u64 || rd8(b, d +% 1u64) != 46u64) { return false }
+  // the host's first label
+  var dot = hl
+  for (i in 0u64 until hl) { if (dot == hl && rd8(b, h +% i) == 46u64) { dot = i } }
+  if (dot == 0u64 || dot >= hl) { return false }
+  val rest = hl -% dot                                  // ".rest" in the host
+  if (rest != dn -% 1u64) { return false }
+  var diff = 0u64
+  for (i in 0u64 until rest) { diff = diff | (lower(rd8(b, d +% 1u64 +% i)) ^ lower(rd8(b, h +% dot +% i))) }
+  diff == 0u64
+}
+
+// One of the subjectAltName's dNSNames (b[san, san + sl), the GeneralNames' content)
+// matches the host name
+fun sanMatches(b: &Bytes, san: U64, sl: U64, h: U64, hl: U64): Bool {
+  val end = san +% sl
+  if (san > b.len || sl > b.len - san) { return false }
+  var q = san
+  var guard = 0u64
+  while (q < end && guard < 256u64) decreases (256u64 - guard) {
+    guard = guard +% 1u64
+    val gh = derAt(b, q, end)
+    if (gh == DER_BAD) { return false }
+    if (derTag(gh) == 0x82u64 && dnsMatch(b, q +% derHdr(gh), derLen(gh), h, hl)) { return true }
+    q = derEnd(q, gh)
+  }
+  false
+}
+
+// The anchor's key verifies the certificate's signature (both parsed from b)
+fun certSignedBy(b: &Bytes, leaf: &Cert, anchor: &Cert): Bool {
+  val alg = leaf.sigAlg
+  val ta = leaf.tbsAt
+  val tl = leaf.tbsLen
+  if (alg != anchor.keyAlg || alg == 0u64) { return false }
+  if (alg == KEY_ED25519) {
+    if (leaf.sigLen != 64u64) { return false }
+    var pk: Array<U8, 32> = [0; 32]
+    var sig: Array<U8, 64> = [0; 64]
+    for (i in 0u64 until 32u64) { pk[i] = rd8(b, anchor.keyAt +% i).truncU8() }
+    for (i in 0u64 until 64u64) { sig[i] = rd8(b, leaf.sigAt +% i).truncU8() }
+    if (ta > b.len || tl > b.len - ta) { return false }
+    return ed25519Verify(pk, sig, b.sub(ta, tl))
+  }
+  var pub: Array<U8, 65> = [0; 65]
+  for (i in 0u64 until 65u64) { pub[i] = rd8(b, anchor.keyAt +% i).truncU8() }
+  var r: Array<U8, 32> = [0; 32]
+  var s: Array<U8, 32> = [0; 32]
+  if (!ecdsaSigParse(r, s, b, leaf.sigAt, leaf.sigLen)) { return false }
+  var e: Array<U8, 32> = [0; 32]
+  val none: Array<U8, 0> = []
+  if (ta > b.len || tl > b.len - ta) { return false }
+  sha256Pub(e, b.sub(ta, tl), none)
+  p256Verify(pub, e, r, s)
+}

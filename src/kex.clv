@@ -1,0 +1,115 @@
+package tls13
+
+import crypto.{x25519, x25519_base, mlkem768CheckEk}
+
+// The key exchange (RFC 8446 §4.2.8, §7.4) for X25519 (0x001d) and X25519MLKEM768
+// (0x11ec, draft-ietf-tls-ecdhe-mlkem): the client's share is the ML-KEM-768
+// encapsulation key followed by its X25519 public key (1216 bytes), the server's the
+// ML-KEM ciphertext followed by its X25519 public key (1120 bytes), and the shared secret
+// the ML-KEM shared secret followed by the X25519 one (64 bytes). The client uses one
+// X25519 key for both shares it may offer (the draft allows it). An X25519 result of all
+// zeros is refused (§7.4.2), and so is an encapsulation key that fails FIPS 203's
+// modulus check.
+//
+// The client's shares sit together in st[ST_KS_PUB, +1216): the encapsulation key at 0,
+// the X25519 public key at 1184 (so the hybrid share is the whole range and the X25519
+// share its last 32 bytes). The server's share is at st[ST_KS_PUB, +32 or +1120).
+
+const EK_LEN: U64 = 1184u64
+const MLKEM_SHARE_C: U64 = 1216u64
+const MLKEM_SHARE_S: U64 = 1120u64
+
+// the secret at ks[at, +32) into a local array
+private fun ks32(out: &mut Array<Secret<U8>, 32>, ks: &Array<Secret<U8>, 3072>, at: U64) {
+  for (i in 0u64 until 32u64) { out[i] = if (at +% i < 3072u64) { ks[at +% i] } else { 0u8 } }
+}
+
+// x25519(priv, the peer's public key at st[at, +32)) into ks[dst, +32); false for the
+// all-zero result (compared without a branch on the secret; only the verdict is public)
+private fun x25519Shared(st: &Bytes, ks: &mut Array<Secret<U8>, 3072>, at: U64, dst: U64): Bool {
+  var priv: Array<Secret<U8>, 32> = [0; 32]
+  ks32(priv, ks, KS_X25519)
+  var u: Array<Secret<U8>, 32> = [0; 32]
+  for (i in 0u64 until 32u64) { u[i] = rd8(st, at +% i).truncU8() }
+  var ss: Array<Secret<U8>, 32> = [0; 32]
+  x25519(ss, priv, u)
+  var acc: Secret<U8> = 0u8
+  for (i in 0u64 until 32u64) { acc = acc | ss[i] }
+  for (i in 0u64 until 32u64) { if (dst +% i < 3072u64) { ks[dst +% i] = ss[i] } }
+  !declassify(acc == 0u8)
+}
+
+// the client: its X25519 public key from the private key in ks
+fun kexClientX25519(st: &mut Bytes, ks: &Array<Secret<U8>, 3072>) {
+  var priv: Array<Secret<U8>, 32> = [0; 32]
+  ks32(priv, ks, KS_X25519)
+  var pub: Array<U8, 32> = [0; 32]
+  x25519_base(pub, priv)
+  for (i in 0u64 until 32u64) { wr8(st, ST_KS_PUB +% EK_LEN +% i, pub[i].toU64()) }
+}
+
+// the client: an ML-KEM-768 key pair from the entropy's d and z
+fun kexClientMlkem(st: &mut Bytes, ks: &mut Array<Secret<U8>, 3072>) {
+  var d: Array<Secret<U8>, 32> = [0; 32]
+  var z: Array<Secret<U8>, 32> = [0; 32]
+  ks32(d, ks, KS_ENTROPY +% 96u64)
+  ks32(z, ks, KS_ENTROPY +% 128u64)
+  var ek: Array<U8, 1184> = [0; 1184]
+  var dk: Array<Secret<U8>, 2400> = [0; 2400]
+  mlkemKeygen(ek, dk, d, z)
+  for (i in 0u64 until 1184u64) { wr8(st, ST_KS_PUB +% i, ek[i].toU64()) }
+  for (i in 0u64 until 2400u64) { if (KS_MLKEM_DK +% i < 3072u64) { ks[KS_MLKEM_DK +% i] = dk[i] } }
+}
+
+// the client, from the server's share at st[at, +n) for group: the shared secret into ks;
+// OK or an alert
+fun kexClientFinish(st: &mut Bytes, ks: &mut Array<Secret<U8>, 3072>, group: U64, at: U64, n: U64): U64 {
+  if (group == GROUP_X25519) {
+    if (n != 32u64) { return A_ILLEGAL_PARAMETER }
+    if (!x25519Shared(st, ks, at, KS_SHARED)) { return A_ILLEGAL_PARAMETER }
+    stSet(st, ST_SHARED_LEN, 32u64)
+    return OK
+  }
+  if (group != GROUP_MLKEM || n != MLKEM_SHARE_S) { return A_ILLEGAL_PARAMETER }
+  var ct: Array<U8, 1088> = [0; 1088]
+  for (i in 0u64 until 1088u64) { ct[i] = rd8(st, at +% i).truncU8() }
+  var dk: Array<Secret<U8>, 2400> = [0; 2400]
+  for (i in 0u64 until 2400u64) { dk[i] = if (KS_MLKEM_DK +% i < 3072u64) { ks[KS_MLKEM_DK +% i] } else { 0u8 } }
+  var ss: Array<Secret<U8>, 32> = [0; 32]
+  mlkemDecaps(ss, dk, ct)
+  for (i in 0u64 until 32u64) { if (KS_SHARED +% i < 3072u64) { ks[KS_SHARED +% i] = ss[i] } }
+  if (!x25519Shared(st, ks, at +% 1088u64, KS_SHARED +% 32u64)) { return A_ILLEGAL_PARAMETER }
+  stSet(st, ST_SHARED_LEN, 64u64)
+  OK
+}
+
+// the server, from the client's share at st[at, +n) for group: its own share into
+// st[ST_KS_PUB, ..) and the shared secret into ks; OK or an alert
+fun kexServer(st: &mut Bytes, ks: &mut Array<Secret<U8>, 3072>, group: U64, at: U64, n: U64): U64 {
+  var priv: Array<Secret<U8>, 32> = [0; 32]
+  ks32(priv, ks, KS_X25519)
+  var pub: Array<U8, 32> = [0; 32]
+  x25519_base(pub, priv)
+  if (group == GROUP_X25519) {
+    if (n != 32u64) { return A_ILLEGAL_PARAMETER }
+    if (!x25519Shared(st, ks, at, KS_SHARED)) { return A_ILLEGAL_PARAMETER }
+    for (i in 0u64 until 32u64) { wr8(st, ST_KS_PUB +% i, pub[i].toU64()) }
+    stSet(st, ST_SHARED_LEN, 32u64)
+    return OK
+  }
+  if (group != GROUP_MLKEM || n != MLKEM_SHARE_C) { return A_ILLEGAL_PARAMETER }
+  var ek: Array<U8, 1184> = [0; 1184]
+  for (i in 0u64 until 1184u64) { ek[i] = rd8(st, at +% i).truncU8() }
+  if (!mlkem768CheckEk(ek)) { return A_ILLEGAL_PARAMETER }
+  var m: Array<Secret<U8>, 32> = [0; 32]
+  ks32(m, ks, KS_ENTROPY +% 96u64)
+  var ct: Array<U8, 1088> = [0; 1088]
+  var ss: Array<Secret<U8>, 32> = [0; 32]
+  mlkemEncaps(ct, ss, ek, m)
+  for (i in 0u64 until 32u64) { if (KS_SHARED +% i < 3072u64) { ks[KS_SHARED +% i] = ss[i] } }
+  if (!x25519Shared(st, ks, at +% EK_LEN, KS_SHARED +% 32u64)) { return A_ILLEGAL_PARAMETER }
+  for (i in 0u64 until 1088u64) { wr8(st, ST_KS_PUB +% i, ct[i].toU64()) }
+  for (i in 0u64 until 32u64) { wr8(st, ST_KS_PUB +% 1088u64 +% i, pub[i].toU64()) }
+  stSet(st, ST_SHARED_LEN, 64u64)
+  OK
+}
