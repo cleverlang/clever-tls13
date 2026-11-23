@@ -25,29 +25,30 @@ fun derAt(b: &Bytes, p: U64, end: U64): U64 {
   if (end > b.len || p >= end || end - p < 2u64) { return DER_BAD }
   val tag = rd8(b, p)
   if ((tag & 0x1Fu64) == 0x1Fu64) { return DER_BAD }
-  val l0 = rd8(b, p +% 1u64)
-  var hlen = 2u64
-  var clen = 0u64
-  if (l0 < 0x80u64) {
-    clen = l0
-  } else if (l0 == 0x81u64) {
-    clen = rd8(b, p +% 2u64)
-    hlen = 3u64
-    if (clen < 0x80u64) { return DER_BAD }
-  } else if (l0 == 0x82u64) {
-    clen = rd16(b, p +% 2u64)
-    hlen = 4u64
-    if (clen < 0x100u64) { return DER_BAD }
-  } else if (l0 == 0x83u64) {
-    clen = rd24(b, p +% 2u64)
-    hlen = 5u64
-    if (clen < 0x10000u64) { return DER_BAD }
-  } else {
-    return DER_BAD
-  }
-  if (end - p < hlen || clen > end - p - hlen) { return DER_BAD }
-  (tag << 56) | (hlen << 48) | clen
+  val f = derLenField(rd8(b, p +% 1u64), rd8(b, p +% 2u64), rd8(b, p +% 3u64), rd8(b, p +% 4u64))
+  if (f == DER_BAD) { return DER_BAD }
+  val hlen = f >> 48
+  val clen = f & 0xFFFFFFFFFFFFu64
+  if (!derFits(p, end, hlen, clen)) { return DER_BAD }
+  (tag << 56) | f
 }
+
+// The length octets l0 (and l1..l3 after it) of a DER header: header length << 48 | content
+// length, or DER_BAD unless definite and minimal with at most three length bytes
+fun derLenField(l0: U64, l1: U64, l2: U64, l3: U64): U64 =
+  if (l0 < 0x80u64) { (2u64 << 48) | l0 }
+  else if (l0 == 0x81u64) {
+    if ((l1 & 255u64) < 0x80u64) { DER_BAD } else { (3u64 << 48) | (l1 & 255u64) }
+  } else if (l0 == 0x82u64) {
+    if ((((l1 & 255u64) << 8) | (l2 & 255u64)) < 0x100u64) { DER_BAD }
+    else { (4u64 << 48) | ((l1 & 255u64) << 8) | (l2 & 255u64) }
+  } else if (l0 == 0x83u64) {
+    if ((((l1 & 255u64) << 16) | ((l2 & 255u64) << 8) | (l3 & 255u64)) < 0x10000u64) { DER_BAD }
+    else { (5u64 << 48) | ((l1 & 255u64) << 16) | ((l2 & 255u64) << 8) | (l3 & 255u64) }
+  } else { DER_BAD }
+
+// The element's header and content end by `end`
+fun derFits(p: U64, end: U64, hlen: U64, clen: U64): Bool = end >= p && end - p >= hlen && clen <= end - p - hlen
 
 inline fun derTag(h: U64): U64 = h >> 56
 inline fun derHdr(h: U64): U64 = (h >> 48) & 255u64
@@ -425,3 +426,22 @@ fun certSignedBy(b: &Bytes, leaf: &Cert, anchor: &Cert): Bool {
   sha256Pub(e, b.sub(ta, tl), none)
   p256Verify(pub, e, r, s)
 }
+
+// ---- laws ----
+
+// DER lengths are minimal (each length has one encoding), at most three bytes, and the
+// header length matches the form
+law der_len_minimal(l0: U64, l1: U64, l2: U64, l3: U64): derLenField(l0, l1, l2, l3) == DER_BAD ||
+  ((derLenField(l0, l1, l2, l3) >> 48) == 2u64 && (derLenField(l0, l1, l2, l3) & 0xFFFFFFFFFFFFu64) < 0x80u64) ||
+  ((derLenField(l0, l1, l2, l3) >> 48) == 3u64 && (derLenField(l0, l1, l2, l3) & 0xFFFFFFFFFFFFu64) >= 0x80u64 &&
+    (derLenField(l0, l1, l2, l3) & 0xFFFFFFFFFFFFu64) < 0x100u64) ||
+  ((derLenField(l0, l1, l2, l3) >> 48) == 4u64 && (derLenField(l0, l1, l2, l3) & 0xFFFFFFFFFFFFu64) >= 0x100u64 &&
+    (derLenField(l0, l1, l2, l3) & 0xFFFFFFFFFFFFu64) < 0x10000u64) ||
+  ((derLenField(l0, l1, l2, l3) >> 48) == 5u64 && (derLenField(l0, l1, l2, l3) & 0xFFFFFFFFFFFFu64) >= 0x10000u64 &&
+    (derLenField(l0, l1, l2, l3) & 0xFFFFFFFFFFFFu64) < 0x1000000u64)
+  proof by bv
+
+// An element that fits ends inside [p, end], with no wrap-around
+law der_fits_in_range(p: U64, end: U64, hlen: U64, clen: U64): !derFits(p, end, hlen, clen) ||
+  (p +% hlen +% clen <= end && p +% hlen +% clen >= p && p +% hlen >= p)
+  proof by bv

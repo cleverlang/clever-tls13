@@ -47,12 +47,11 @@ const A_UNRECOGNIZED_NAME: U64 = 112u64
 const A_CERTIFICATE_REQUIRED: U64 = 116u64
 
 // The per-record nonce (§5.3): the sequence number, big-endian, left-padded to 12 bytes,
-// XOR the IV.
+// XOR the IV. Byte i of the padded sequence number:
+fun nonceByte(seq: U64, i: U64): U64 = if (i < 4u64 || i > 11u64) { 0u64 } else { (seq >> (8u64 *% (11u64 -% i))) & 255u64 }
+
 fun recordNonce(nonce: &mut Array<U8, 12>, iv: &Array<Secret<U8>, 12>, seq: U64) {
-  for (i in 0u64 until 4u64) { nonce[i] = declassify(iv[i]) }
-  for (i in 4u64 until 12u64) {
-    nonce[i] = declassify(iv[i] ^ (seq >> (8u64 *% (11u64 -% i))).truncU8())
-  }
+  for (i in 0u64 until 12u64) { nonce[i] = declassify(iv[i] ^ nonceByte(seq, i).truncU8()) }
 }
 
 // key = HKDF-Expand-Label(secret, "key", "", 32), iv = HKDF-Expand-Label(secret, "iv", "",
@@ -84,6 +83,15 @@ fun updateSecret(ks: &mut Array<Secret<U8>, 3072>, sec: U64, key: U64, iv: U64):
   installKeys(ks, sec, key, iv)
 }
 
+// 1 when x is not 0, else 0 (the top bit of x | -x); arithmetic only
+fun nonZero(x: Secret<U64>): Secret<U64> = (x | (0u64 -% x)) >> 63
+
+// 1 + the index of the highest non-zero byte of w (little-endian), 0 when w is 0: the
+// number of bytes w needs, counted as the shifts of w that are not 0. No branch on w
+fun highByte(w: Secret<U64>): Secret<U64> =
+  nonZero(w) +% nonZero(w >> 8) +% nonZero(w >> 16) +% nonZero(w >> 24) +% nonZero(w >> 32) +%
+  nonZero(w >> 40) +% nonZero(w >> 48) +% nonZero(w >> 56)
+
 // The length of the content in an inner plaintext (§5.4): one past the last non-zero byte
 // (that byte is the content type), 0 when every byte is zero. Every byte is read and no
 // branch or index depends on a byte: whole words first, then the highest non-zero byte of
@@ -102,16 +110,15 @@ fun innerEnd(p: &Slice<Secret<U8>>): U64 {
       word = select(nz, w, word)
     }
   }
-  var hi: Secret<U64> = 0u64
-  for (j in 0u64 until 8u64) {
-    hi = select(((word >> (8u64 *% j)) & 255u64) != 0u64, j +% 1u64, hi)
-  }
-  var end = select(lastWord != 0u64, (lastWord -% 1u64) *% 8u64 +% hi, 0u64)
+  var end = select(lastWord != 0u64, (lastWord -% 1u64) *% 8u64 +% highByte(word), 0u64)
   for (k in whole until p.len) {
     end = select(p[k] != 0u8, k +% 1u64, end)
   }
   declassify(end)
 }
+
+// The payload of a protected record of n content bytes: content, type, tag
+fun sealedLen(n: U64): U64 = n +% 1u64 +% TAG_LEN
 
 // Appends one record holding wk[at, at + n) of content type ct to the output: plaintext
 // before keys, else protected (inner plaintext content || ct, no padding: wk[at + n] is
@@ -131,7 +138,7 @@ fun sealRecord(st: &mut Bytes, wk: &mut Bytes, ks: &Array<Secret<U8>, 3072>, at:
     stSet(st, ST_OUT_LEN, ol +% REC_HDR +% n)
     return true
   }
-  val len = n +% 1u64 +% TAG_LEN
+  val len = sealedLen(n)
   if (OUT_MAX - ol < REC_HDR +% len) { return false }
   val seq = stGet(st, ST_WSEQ)
   if (seq >= SEQ_LAST -% 1u64) { return false }
@@ -188,3 +195,43 @@ fun openRecord(st: &mut Bytes, wk: &mut Bytes, ks: &Array<Secret<U8>, 3072>, len
   if (n > MAX_PLAIN) { return OPEN_OVERFLOW }
   (n << 8) | rd8(wk, WK_PT +% n)
 }
+
+// ---- laws ----
+
+// The padded sequence number is the sequence number: its eight low bytes, big-endian,
+// are seq, and its four high bytes zero. So distinct sequence numbers give distinct nonces
+// under one IV (XOR with a fixed IV byte is injective: nonce_xor_injective).
+law nonce_bytes_are_seq(seq: U64): nonceByte(seq, 0u64) == 0u64 && nonceByte(seq, 3u64) == 0u64 &&
+  ((nonceByte(seq, 4u64) << 56) | (nonceByte(seq, 5u64) << 48) | (nonceByte(seq, 6u64) << 40) |
+   (nonceByte(seq, 7u64) << 32) | (nonceByte(seq, 8u64) << 24) | (nonceByte(seq, 9u64) << 16) |
+   (nonceByte(seq, 10u64) << 8) | nonceByte(seq, 11u64)) == seq
+  proof by bv
+
+law nonce_xor_injective(iv: U8, a: U8, b: U8): a == b || (iv ^ a) != (iv ^ b)
+  proof by bv
+
+law nonce_xor_involution(iv: U8, a: U8): ((iv ^ a) ^ a) == iv
+  proof by bv
+
+// A sealed record of at most 2^14 content bytes has a payload of 17..2^14 + 17 bytes, within
+// what the receiver accepts (2^14 + 256) and the 16-bit length field
+law sealed_len_bounds(n: U64): n > MAX_PLAIN || (sealedLen(n) >= 17u64 && sealedLen(n) <= MAX_CIPHER && sealedLen(n) <= 0xFFFFu64)
+  proof by bv
+
+// The sequence number never wraps: a record is refused at 2^64 - 2
+law seq_never_wraps(seq: U64): seq >= SEQ_LAST -% 1u64 || seq +% 1u64 > seq
+  proof by bv
+
+// An opened record's content: at most its ciphertext minus the tag and type byte
+law open_content_bounded(len: U64, end: U64): len < TAG_LEN || len > MAX_CIPHER || end == 0u64 ||
+  end > len -% TAG_LEN || (end -% 1u64 < len -% TAG_LEN && end -% 1u64 < MAX_CIPHER)
+  proof by bv
+
+// highByte: 0 for 0; otherwise the byte it names is non-zero and every byte above it zero
+private fun highBytePub(w: U64): U64 = declassify(highByte(w))
+law high_byte_zero(w: U64): w != 0u64 || highBytePub(w) == 0u64
+  proof by bv
+law high_byte_exact(w: U64): w == 0u64 || (highBytePub(w) >= 1u64 && highBytePub(w) <= 8u64 &&
+  ((w >> (8u64 *% (highBytePub(w) -% 1u64))) & 255u64) != 0u64 &&
+  (highBytePub(w) == 8u64 || (w >> (8u64 *% highBytePub(w))) == 0u64))
+  proof by bv

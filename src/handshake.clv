@@ -865,10 +865,24 @@ private fun peerKeyUpdate(st: &mut Bytes, wk: &mut Bytes, ks: &mut Array<Secret<
   OK_BOUNDARY
 }
 
+// The message types a phase accepts (post-handshake NewSessionTicket: the client only)
+fun accepts(phase: U64, t: U64, client: Bool): Bool =
+  if (phase == P_CONNECTED) { t == HT_KEY_UPDATE || (t == HT_NEW_SESSION_TICKET && client) }
+  else if (phase == P_C_WAIT_SH || phase == P_C_WAIT_SH2) { t == HT_SERVER_HELLO && client }
+  else if (phase == P_C_WAIT_EE) { t == HT_ENCRYPTED_EXTENSIONS && client }
+  else if (phase == P_C_WAIT_CERT_CR) { (t == HT_CERTIFICATE_REQUEST || t == HT_CERTIFICATE) && client }
+  else if (phase == P_C_WAIT_CERT) { t == HT_CERTIFICATE && client }
+  else if (phase == P_C_WAIT_CV) { t == HT_CERTIFICATE_VERIFY && client }
+  else if (phase == P_C_WAIT_FIN) { t == HT_FINISHED && client }
+  else if (phase == P_S_WAIT_CH || phase == P_S_WAIT_CH2) { t == HT_CLIENT_HELLO && !client }
+  else if (phase == P_S_WAIT_FIN) { t == HT_FINISHED && !client }
+  else { false }
+
 // One complete handshake message at st[m, m + 4 + ml), for the phase we are in
 fun handleMessage(st: &mut Bytes, wk: &mut Bytes, ks: &mut Array<Secret<U8>, 3072>, m: U64, ml: U64): U64 {
   val t = rd8(st, m)
   val phase = stGet(st, ST_PHASE)
+  if (!accepts(phase, t, stGet(st, ST_ROLE) == ROLE_CLIENT)) { return A_UNEXPECTED_MESSAGE }
   if (phase == P_CONNECTED) {
     if (t == HT_KEY_UPDATE) { return peerKeyUpdate(st, wk, ks, m, ml) }
     if (t == HT_NEW_SESSION_TICKET && stGet(st, ST_ROLE) == ROLE_CLIENT) { return OK }   // no resumption: ignored
@@ -894,3 +908,34 @@ fun handleMessage(st: &mut Bytes, wk: &mut Bytes, ks: &mut Array<Secret<U8>, 307
   }
   A_UNEXPECTED_MESSAGE
 }
+
+// ---- laws ----
+
+// The roles never mix: a client accepts no ClientHello, a server no server message
+law client_never_accepts_client_hello(p: U64): !accepts(p, HT_CLIENT_HELLO, true)
+  proof by bv
+law server_accepts_no_server_message(p: U64, t: U64): !accepts(p, t, false) ||
+  t == HT_CLIENT_HELLO || t == HT_FINISHED || t == HT_KEY_UPDATE
+  proof by bv
+
+// Keys move only at the right places: Finished only while waiting for it, KeyUpdate and
+// tickets only once connected, ServerHello only before the handshake keys
+law finished_only_when_waiting(p: U64, c: Bool): !accepts(p, HT_FINISHED, c) || p == P_C_WAIT_FIN || p == P_S_WAIT_FIN
+  proof by bv
+law key_update_only_connected(p: U64, c: Bool): !accepts(p, HT_KEY_UPDATE, c) || p == P_CONNECTED
+  proof by bv
+law server_hello_only_first(p: U64, c: Bool): !accepts(p, HT_SERVER_HELLO, c) || p == P_C_WAIT_SH || p == P_C_WAIT_SH2
+  proof by bv
+law certificate_before_verify(p: U64, c: Bool): !accepts(p, HT_CERTIFICATE_VERIFY, c) || p == P_C_WAIT_CV
+  proof by bv
+
+// Each phase but two accepts one message type: the client's CertificateRequest-or-
+// Certificate phase and the connected state's KeyUpdate-or-NewSessionTicket
+law one_message_per_phase(p: U64, t: U64, u: U64, c: Bool): !accepts(p, t, c) || !accepts(p, u, c) || t == u ||
+  p == P_C_WAIT_CERT_CR || p == P_CONNECTED
+  proof by bv
+
+// A group's bit is a single bit, and different groups have different bits
+law group_bits(g: U64, h: U64): (groupBit(g) == 0u64 || groupBit(g) == G_X25519 || groupBit(g) == G_MLKEM) &&
+  (groupBit(g) == 0u64 || groupBit(g) != groupBit(h) || g == h)
+  proof by bv
