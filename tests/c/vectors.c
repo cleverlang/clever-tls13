@@ -1,4 +1,4 @@
-/* Known-answer tests of the key schedule's building blocks (tests/unit/unit.clv):
+/* Known-answer tests of the key schedule's building blocks (tests/unit/unit.clvr):
  *   SHA-256 and SHA-512 over secret data (FIPS 180-4 examples), HMAC-SHA256 (RFC 4231),
  *   HKDF (RFC 5869, cases 1-3), and every HKDF-Extract, Derive-Secret, finished-key and
  *   traffic-key step of RFC 8448's traces (tests/vectors/rfc8448-*.txt): each step's

@@ -1,10 +1,10 @@
 package tls13
 
 // The TLS 1.3 handshake (RFC 8446 §4), both roles, as a strict state machine over
-// complete handshake messages (conn.clv reassembles them from records). A handler checks
+// complete handshake messages (conn.clvr reassembles them from records). A handler checks
 // one message against the phase, parses it completely (lengths must add up exactly,
 // extensions appear once), acts, and returns OK, OK_BOUNDARY or an alert. Messages are
-// built in the work buffer at WK_MSG and leave as records through record.clv.
+// built in the work buffer at WK_MSG and leave as records through record.clvr.
 //
 // What is negotiated: TLS 1.3 only (supported_versions), TLS_CHACHA20_POLY1305_SHA256
 // only, X25519MLKEM768 and/or X25519, Ed25519 (0x0807) for the server's signature and
@@ -411,7 +411,7 @@ private fun clientCertificateRequest(st: &mut Bytes, m: U64, ml: U64): U64 {
 }
 
 // Certificate (§4.4.2) from the server: its end-entity certificate checked against the
-// trust anchor (x509.clv), its key kept
+// trust anchor (x509.clvr), its key kept
 private fun clientCertificate(st: &mut Bytes, m: U64, ml: U64): U64 {
   val b = m +% 4u64
   val end = b +% ml

@@ -21,7 +21,7 @@ tools/heavy.sh bench/rust/build.sh out/rust > /dev/null
 clang -O3 -mcpu=native -w -c dist/clever_tls13.c -o "$B/clever_tls13.o"
 clang -O3 -mcpu=native -w -I "$B" -I tests/c -I bench/c -I bench/rust -I "$O/include" bench/c/bench.c bench/c/ossl.c \
   "$B/clever_tls13.o" out/rust/librustls_shim.a -L"$O/lib" -lssl -lcrypto -Wl,-rpath,"$O/lib" -o "$B/bench"
-tools/clever.sh wasm src/api.clv --require-noabort -o "$B/tls13.llvm.wasm" > /dev/null
+tools/clever.sh wasm src/api.clvr --require-noabort -o "$B/tls13.llvm.wasm" > /dev/null
 {
   echo "# $(date -u +%Y-%m-%dT%H:%M:%SZ) $(sysctl -n machdep.cpu.brand_string); $($O/bin/openssl version | head -1); rustls 0.23.46 (aws-lc-rs 1.19.0); clever $(git rev-parse --short HEAD)"
   HEAVY_MAX_LOAD=4 tools/heavy.sh "$B/bench" "$rounds" "$ms" tests/certs all

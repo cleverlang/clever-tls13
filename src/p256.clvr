@@ -5,7 +5,7 @@ import crypto.{P256, P256Fp, P256Fn}
 // ECDSA verification on P-256 (SEC 1 §4.1.4, FIPS 186-5): the certificate signatures and
 // CertificateVerify of servers with P-256 keys (ecdsa_secp256r1_sha256). Public data only,
 // variable time. The curve, its fields, the point table and the constant-time lookup are
-// crypto's (lib/crypto/weierstrass.clv's ShortWeierstrass instance P256); this file
+// crypto's (lib/crypto/weierstrass.clvr's ShortWeierstrass instance P256); this file
 // repeats crypto's `ecdsaVerify` with three parts of its own: the point decoding takes the
 // uncompressed form only (crypto's generic decode also carries the compressed form's
 // square root, whose generic Tonelli-Shanks branch leaves an underflow site for a field

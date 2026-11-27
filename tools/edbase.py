@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The fixed-base table of Ed25519 signing (src/edbase.clv): for i = 0..31 and j = 1..8,
+"""The fixed-base table of Ed25519 signing (src/edbase.clvr): for i = 0..31 and j = 1..8,
 j * 256^i * B in the affine "Niels" form (y + x, y - x, 2 d x y) mod p, each as five
 51-bit limbs. Exact integer arithmetic (RFC 8032's curve and base point); printed as a
 Clever constant. Run: python3 -I tools/edbase.py > table.txt

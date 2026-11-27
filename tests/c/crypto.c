@@ -2,19 +2,19 @@
  * and against OpenSSL 4.1.0's libcrypto (the reference; nothing expected comes from the
  * code under test):
  *
- *   ChaCha20-Poly1305 (aead.clv)    RFC 8439 §2.8.2; EVP at every length 0..1100 and at
+ *   ChaCha20-Poly1305 (aead.clvr)    RFC 8439 §2.8.2; EVP at every length 0..1100 and at
  *                                   record sizes; every one-bit tag or ciphertext flip
  *                                   on short messages, and a random one on longer ones, is
  *                                   rejected with the output cleared
  *   inner plaintext scan (record)   a model, on random contents and padding
- *   X25519 public keys (edbase.clv) RFC 7748 §6.1; crypto's ladder on random keys
- *   Ed25519 signing (sign.clv)      RFC 8032 §7.1 tests 1-3; EVP signatures of random
+ *   X25519 public keys (edbase.clvr) RFC 7748 §6.1; crypto's ladder on random keys
+ *   Ed25519 signing (sign.clvr)      RFC 8032 §7.1 tests 1-3; EVP signatures of random
  *                                   keys and messages are byte-identical
  *   Ed25519 verification            the same signatures accepted, every flipped one
  *                                   rejected
  *   ECDSA P-256 verification        EVP signatures of random keys and digests accepted,
  *                                   flipped ones rejected
- *   ML-KEM-768 (mlkem.clv)          crypto's mlkem768Keygen/Encaps/Decaps: the same keys,
+ *   ML-KEM-768 (mlkem.clvr)          crypto's mlkem768Keygen/Encaps/Decaps: the same keys,
  *                                   ciphertexts and shared secrets, implicit rejection too
  *   SHA-256 streaming, SHA-512      EVP digests of random messages and splits
  *

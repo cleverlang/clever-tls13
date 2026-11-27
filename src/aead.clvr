@@ -8,7 +8,7 @@ package tls13
 // the same round loop. Messages of at most 64 bytes use two scalar blocks (lower latency).
 // Poly1305: radix 2^64 with three limbs (h2 < 8), r1 pre-scaled by 5/4 (OpenSSL style).
 //
-// Adapted for clever-tls13 from cleverlang's lib/crypto/chacha20poly1305.clv at 96856c7e
+// Adapted for clever-tls13 from cleverlang's lib/crypto/chacha20poly1305.clvr at 96856c7e
 // (the vendored `crypto` package): the two exports became package functions, and their
 // `requires` clauses and every sub-slice and chunk loop whose range the `@noabort` prover
 // could not see became explicit length checks (never false for valid calls), so the

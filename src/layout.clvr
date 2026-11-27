@@ -20,7 +20,7 @@ package tls13
 
 const ST_MAGIC: U64 = 0u64            // STATE_MAGIC once initialized
 const ST_ROLE: U64 = 8u64             // ROLE_CLIENT or ROLE_SERVER
-const ST_PHASE: U64 = 16u64           // the handshake state (handshake.clv)
+const ST_PHASE: U64 = 16u64           // the handshake state (handshake.clvr)
 const ST_GROUP: U64 = 24u64           // the negotiated group (GROUP_*), 0 before
 const ST_FLAGS: U64 = 32u64           // F_* bits
 const ST_ALERT: U64 = 40u64           // the alert sent or received (fatal), 0: none

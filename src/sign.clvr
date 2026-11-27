@@ -7,8 +7,8 @@ import crypto.{scReduceSecret, scAddSecret, scCondSubLSecret, feInvertSecret,
 // its hash, the clamped scalar s, the prefix, the nonce r and the product k s are
 // `Secret<..>`; the points [s]B (the public key) and [r]B (R) are declassified once
 // encoded, as is S = r + k s mod L, all three being published. The scalar multiplications
-// are edbase.clv's fixed-base comb (constant time: every table entry of a digit's row is
-// read, the digit's sign applied by selects); SHA-512 over the secrets is sha2.clv's.
+// are edbase.clvr's fixed-base comb (constant time: every table entry of a digit's row is
+// read, the digit's sign applied by selects); SHA-512 over the secrets is sha2.clvr's.
 
 // the encoding of [k]B (RFC 8032 §5.1.2), declassified: it is published
 private fun encodeMulB(out: &mut Array<U8, 32>, k: Array<Secret<U64>, 4>) {

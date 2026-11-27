@@ -40,38 +40,38 @@ OPENSSL=${OPENSSL:-/opt/homebrew/bin/openssl}
 $OPENSSL version | grep -q '^OpenSSL 4\.1\.0' || fail "OpenSSL 4.1.0 is needed at $OPENSSL"
 
 step "obligations"
-$C check src/api.clv > /dev/null
-for f in $(grep -l '^law' src/*.clv); do
-  tools/heavy.sh tools/prove.sh "$f" "$OUT/$(basename "$f" .clv).proofs.json" > "$OUT/prove.log" 2>&1 \
+$C check src/api.clvr > /dev/null
+for f in $(grep -l '^law' src/*.clvr); do
+  tools/heavy.sh tools/prove.sh "$f" "$OUT/$(basename "$f" .clvr).proofs.json" > "$OUT/prove.log" 2>&1 \
     || { cat "$OUT/prove.log"; fail "clever prove $f"; }
   if grep -Eq '^(FAILED|failed|unproven)' "$OUT/prove.log"; then cat "$OUT/prove.log"; fail "a law of $f is not proven"; fi
   echo "   $f: $(grep -c '^proven' "$OUT/prove.log") laws proven"
 done
-tools/heavy.sh tools/prove.sh src/api.clv "$OUT/api.proofs.json" > "$OUT/prove.log" 2>&1 || { cat "$OUT/prove.log"; fail "clever prove src/api.clv"; }
+tools/heavy.sh tools/prove.sh src/api.clvr "$OUT/api.proofs.json" > "$OUT/prove.log" 2>&1 || { cat "$OUT/prove.log"; fail "clever prove src/api.clvr"; }
 grep '^noabort' "$OUT/prove.log" | sed -E 's/ +/ /g' | diff -u tests/noabort.expect - || fail "the @noabort obligations differ from tests/noabort.expect"
-$C c src/api.clv --require-noabort -o "$OUT/tls13.c" > "$OUT/noabort.log" 2>&1 || { cat "$OUT/noabort.log"; fail "--require-noabort (C)"; }
-$C header src/api.clv -o "$OUT/tls13.h"
-$C wasm src/api.clv --direct --require-noabort -o "$OUT/tls13.direct.wasm" > "$OUT/noabort.log" 2>&1 || { cat "$OUT/noabort.log"; fail "--require-noabort (wasm --direct)"; }
-$C wasm src/api.clv --require-noabort -o "$OUT/tls13.llvm.wasm" > "$OUT/noabort.log" 2>&1 || { cat "$OUT/noabort.log"; fail "--require-noabort (wasm, LLVM)"; }
+$C c src/api.clvr --require-noabort -o "$OUT/tls13.c" > "$OUT/noabort.log" 2>&1 || { cat "$OUT/noabort.log"; fail "--require-noabort (C)"; }
+$C header src/api.clvr -o "$OUT/tls13.h"
+$C wasm src/api.clvr --direct --require-noabort -o "$OUT/tls13.direct.wasm" > "$OUT/noabort.log" 2>&1 || { cat "$OUT/noabort.log"; fail "--require-noabort (wasm --direct)"; }
+$C wasm src/api.clvr --require-noabort -o "$OUT/tls13.llvm.wasm" > "$OUT/noabort.log" 2>&1 || { cat "$OUT/noabort.log"; fail "--require-noabort (wasm, LLVM)"; }
 traps=$(grep -v '^ \*' "$OUT/tls13.c" | grep -c '__builtin_trap' || true)
 [[ $traps == 0 ]] || fail "the emitted C holds $traps trap instruction(s)"
 for m in direct llvm; do
   python3 -I tools/wasm_traps.py "$OUT/tls13.$m.wasm" > "$OUT/traps.$m.log" || { cat "$OUT/traps.$m.log"; fail "a trap check is reachable in the $m wasm"; }
 done
 for target in c wasm; do
-  sites=$(python3 -I tools/sites.py src/api.clv --target $target 2>&1 | grep -c '^src/' || true)
-  [[ $sites == 0 ]] || { python3 -I tools/sites.py src/api.clv --target $target | grep '^src/'; fail "trap sites in the package ($target)"; }
+  sites=$(python3 -I tools/sites.py src/api.clvr --target $target 2>&1 | grep -c '^src/' || true)
+  [[ $sites == 0 ]] || { python3 -I tools/sites.py src/api.clvr --target $target | grep '^src/'; fail "trap sites in the package ($target)"; }
 done
 echo "   $(wc -l < tests/noabort.expect | tr -d " ") exports @noabort(strict); no trap instruction in the C, none reachable in either wasm"
 
 step "secrets"
 python3 -I tools/declassify.py src | diff -u tests/declassify.expect - || fail "the declassifications differ from tests/declassify.expect"
-$C secrets src/api.clv > "$OUT/secrets.log" 2>&1 || { cat "$OUT/secrets.log"; fail "clever secrets"; }
+$C secrets src/api.clvr > "$OUT/secrets.log" 2>&1 || { cat "$OUT/secrets.log"; fail "clever secrets"; }
 echo "   $(wc -l < tests/declassify.expect | tr -d ' ') functions declassify, each listed and reviewed"
 
 step "vectors: SHA-2, HMAC, HKDF, RFC 8448 (the key schedule, and the engine's)"
-$C c tests/unit/unit.clv --require-noabort -o "$OUT/unit.c" > "$OUT/unit.log" 2>&1 || { cat "$OUT/unit.log"; fail "the unit package"; }
-$C header tests/unit/unit.clv -o "$OUT/unit.h"
+$C c tests/unit/unit.clvr --require-noabort -o "$OUT/unit.c" > "$OUT/unit.log" 2>&1 || { cat "$OUT/unit.log"; fail "the unit package"; }
+$C header tests/unit/unit.clvr -o "$OUT/unit.h"
 clang -O2 -w -I "$OUT" tests/c/vectors.c "$OUT/unit.c" -o "$OUT/vectors"
 "$OUT/vectors" tests/vectors/rfc8448-simple.txt tests/vectors/rfc8448-hrr.txt | tail -1
 

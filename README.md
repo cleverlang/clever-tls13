@@ -106,15 +106,15 @@ memory; a `&Bytes` is an (i32 pointer, i64 length) pair above `__heap_base`.
 
 | path | what |
 |---|---|
-| `src/api.clv` | the exports |
-| `src/conn.clv` | records in and out, reassembly, alerts, application data |
-| `src/handshake.clv` | both state machines, the messages, the phase/message table and its laws |
-| `src/record.clv` | the record layer: nonces, seal and open, the padding scan, KeyUpdate |
-| `src/keysched.clv`, `src/hkdf.clv`, `src/sha2.clv` | the key schedule and transcript; HMAC and HKDF over `Secret<..>`; SHA-256/512 over secrets |
-| `src/kex.clv`, `src/mlkem.clv`, `src/edbase.clv` | key exchange; ML-KEM-768 with every secret typed; the fixed-base comb (Ed25519 signing, X25519 public keys) |
-| `src/x509.clv` | DER and the certificate checks |
-| `src/sign.clv`, `src/ed25519.clv`, `src/p256.clv`, `src/hash.clv`, `src/aead.clv` | Ed25519 signing and verification, ECDSA P-256 verification, public SHA-2, ChaCha20-Poly1305 |
-| `src/layout.clv` | the buffers' layout |
+| `src/api.clvr` | the exports |
+| `src/conn.clvr` | records in and out, reassembly, alerts, application data |
+| `src/handshake.clvr` | both state machines, the messages, the phase/message table and its laws |
+| `src/record.clvr` | the record layer: nonces, seal and open, the padding scan, KeyUpdate |
+| `src/keysched.clvr`, `src/hkdf.clvr`, `src/sha2.clvr` | the key schedule and transcript; HMAC and HKDF over `Secret<..>`; SHA-256/512 over secrets |
+| `src/kex.clvr`, `src/mlkem.clvr`, `src/edbase.clvr` | key exchange; ML-KEM-768 with every secret typed; the fixed-base comb (Ed25519 signing, X25519 public keys) |
+| `src/x509.clvr` | DER and the certificate checks |
+| `src/sign.clvr`, `src/ed25519.clvr`, `src/p256.clvr`, `src/hash.clvr`, `src/aead.clvr` | Ed25519 signing and verification, ECDSA P-256 verification, public SHA-2, ChaCha20-Poly1305 |
+| `src/layout.clvr` | the buffers' layout |
 | `vendor/store/` | cleverlang's `lib/crypto` at 96856c7e, pinned by hash (`src/clever.toml`) |
 | `tests/` | the gate (`tests/run.sh`), the C tests, the fuzzers, interop, vectors, certificates |
 | `bench/` | the in-process benchmark (C, the OpenSSL and rustls shims), the wasm benchmark, `run.sh`, `report.py`, `results/` |
@@ -129,10 +129,10 @@ point arithmetic, and the hardware SHA-2 compression functions. Several of its e
 keep trap sites the `@noabort` prover cannot discharge (ChaCha20-Poly1305, the SHA-2
 streaming updates, Ed25519 and P-256 verification, ML-KEM's matrix sampling) or
 declassify secrets inside (ML-KEM takes `d` and `m` as public arrays and declassifies the
-decrypted message and `z`). So this package carries adapted copies (`aead.clv`,
-`ed25519.clv`: the same algorithms with explicit range checks, the AEAD then made
-one-pass for opening) and its own code on crypto's clean pieces (`hash.clv`, `p256.clv`,
-`mlkem.clv`, `edbase.clv`). `tools/sites.py` still lists sites in crypto's generic or inline
+decrypted message and `z`). So this package carries adapted copies (`aead.clvr`,
+`ed25519.clvr`: the same algorithms with explicit range checks, the AEAD then made
+one-pass for opening) and its own code on crypto's clean pieces (`hash.clvr`, `p256.clvr`,
+`mlkem.clvr`, `edbase.clvr`). `tools/sites.py` still lists sites in crypto's generic or inline
 helpers when it checks them alone: none of those bodies is emitted in the C, and in the
 direct wasm, which keeps every function, none of them is called.
 
@@ -147,9 +147,9 @@ direct wasm, which keeps every function, none of them is called.
 ## Build
 
 ```sh
-tools/clever.sh c src/api.clv --require-noabort -o clever_tls13.c     # C
-tools/clever.sh header src/api.clv -o clever_tls13.h
-tools/clever.sh wasm src/api.clv --direct --require-noabort -o clever_tls13.wasm
+tools/clever.sh c src/api.clvr --require-noabort -o clever_tls13.c     # C
+tools/clever.sh header src/api.clvr -o clever_tls13.h
+tools/clever.sh wasm src/api.clvr --direct --require-noabort -o clever_tls13.wasm
 tools/dist.sh                                                         # dist/: all three
 ```
 

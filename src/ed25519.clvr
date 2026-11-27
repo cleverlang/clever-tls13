@@ -2,11 +2,11 @@ package tls13
 
 // Ed25519 signature verification (RFC 8032 §5.1.7).
 //
-// Adapted for clever-tls13 from cleverlang's lib/crypto/ed25519.clv at 96856c7e (the
+// Adapted for clever-tls13 from cleverlang's lib/crypto/ed25519.clvr at 96856c7e (the
 // vendored `crypto` package): the verification path only (no Zcash variants), SHA-512 from
-// hash.clv, `ed25519_verify` a package function, and the few expressions whose range the
+// hash.clvr, `ed25519_verify` a package function, and the few expressions whose range the
 // `@noabort` prover could not see rewritten with explicit checks or wrapping arithmetic
-// (each noted where it is). Signing, with secret scalars, is in sign.clv.
+// (each noted where it is). Signing, with secret scalars, is in sign.clvr.
 //
 // ed25519_verify(pk, sig, msg) is true iff
 //   * pk is the canonical encoding of a curve point A (y below p; not x = 0 with the sign
@@ -22,7 +22,7 @@ package tls13
 // multiplication is variable time on purpose: sliding windows over non-adjacent forms, as
 // in curve25519-dalek. Do not reuse edDoubleScalarMul with a secret scalar.
 //
-// The field arithmetic uses five 51-bit limbs (lib/crypto/x25519.clv, which needs only a
+// The field arithmetic uses five 51-bit limbs (lib/crypto/x25519.clvr, which needs only a
 // multiply, a square and an inversion, has moved to four 64-bit limbs).
 
 // BEGIN FIELD

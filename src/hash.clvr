@@ -5,7 +5,7 @@ import crypto.{sha256CompressHw, sha512CompressHw}
 // SHA-256 and SHA-512 over public data (FIPS 180-4) on crypto's compression functions
 // (the ARMv8 SHA instructions where the target has them). The transcript hash, the
 // certificate and signature hashes and Ed25519's challenge hash use these; every secret
-// goes through sha2.clv instead. Written here rather than called from crypto because
+// goes through sha2.clvr instead. Written here rather than called from crypto because
 // crypto's streaming update and finish keep trap sites the `@noabort` prover cannot
 // discharge (a length counter that could overflow, an index past a buffer); here the
 // counters wrap (a message of 2^61 bytes is not a TLS transcript) and every range is

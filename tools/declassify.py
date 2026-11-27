@@ -14,7 +14,7 @@ def main():
     root = sys.argv[1]
     rows = []
     for name in sorted(os.listdir(root)):
-        if not name.endswith(".clv"):
+        if not name.endswith(".clvr"):
             continue
         fn = "(top level)"
         counts = {}
