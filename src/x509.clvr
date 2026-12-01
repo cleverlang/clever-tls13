@@ -361,6 +361,8 @@ private fun derInt32(out: &mut Array<U8, 32>, b: &Bytes, p: U64, h: U64): Bool {
 
 // ASCII lowercase
 private inline fun lower(x: U64): U64 = if (x >= 65u64 && x <= 90u64) { x +% 32u64 } else { x }
+// where two bytes differ ignoring ASCII case (0: the same letter or byte)
+private inline fun caseDiff(x: U64, y: U64): U64 = lower(x) ^ lower(y)
 
 // The dNSName d (b[d, d + dn)) matches the host name h (b[hn, hn + hl)): equal ignoring
 // ASCII case, or d = "*." + rest with h = label + "." + rest for one non-empty label
@@ -368,7 +370,7 @@ private fun dnsMatch(b: &Bytes, d: U64, dn: U64, h: U64, hl: U64): Bool {
   if (dn == 0u64 || hl == 0u64 || dn > 255u64 || hl > 255u64) { return false }
   if (dn == hl) {
     var diff = 0u64
-    for (i in 0u64 until dn) { diff = diff | (lower(rd8(b, d +% i)) ^ lower(rd8(b, h +% i))) }
+    for (i in 0u64 until dn) { diff = diff | caseDiff(rd8(b, d +% i), rd8(b, h +% i)) }
     if (diff == 0u64) { return true }
   }
   if (dn < 3u64 || rd8(b, d) != 42u64 || rd8(b, d +% 1u64) != 46u64) { return false }
@@ -379,7 +381,7 @@ private fun dnsMatch(b: &Bytes, d: U64, dn: U64, h: U64, hl: U64): Bool {
   val rest = hl -% dot                                  // ".rest" in the host
   if (rest != dn -% 1u64) { return false }
   var diff = 0u64
-  for (i in 0u64 until rest) { diff = diff | (lower(rd8(b, d +% 1u64 +% i)) ^ lower(rd8(b, h +% dot +% i))) }
+  for (i in 0u64 until rest) { diff = diff | caseDiff(rd8(b, d +% 1u64 +% i), rd8(b, h +% dot +% i)) }
   diff == 0u64
 }
 
@@ -444,4 +446,54 @@ law der_len_minimal(l0: U64, l1: U64, l2: U64, l3: U64): derLenField(l0, l1, l2,
 // An element that fits ends inside [p, end], with no wrap-around
 law der_fits_in_range(p: U64, end: U64, hlen: U64, clen: U64): !derFits(p, end, hlen, clen) ||
   (p +% hlen +% clen <= end && p +% hlen +% clen >= p && p +% hlen >= p)
+  proof by bv
+
+// ---- deeper laws: DER lengths, host-name case folding ----
+
+// Every length below 2^24 has exactly one accepted encoding and it decodes back
+law der_len_complete(n: U64): n >= 0x1000000u64 ||
+  (n < 0x80u64 && derLenField(n, 0u64, 0u64, 0u64) == ((2u64 << 48) | n)) ||
+  (n >= 0x80u64 && n < 0x100u64 && derLenField(0x81u64, n, 0u64, 0u64) == ((3u64 << 48) | n)) ||
+  (n >= 0x100u64 && n < 0x10000u64 && derLenField(0x82u64, n >> 8, n & 255u64, 0u64) == ((4u64 << 48) | n)) ||
+  (n >= 0x10000u64 && derLenField(0x83u64, n >> 16, (n >> 8) & 255u64, n & 255u64) == ((5u64 << 48) | n))
+  proof by bv
+
+// Indefinite lengths (0x80) and more than three length bytes are refused
+law der_len_rejects_long_forms(l0: U64, l1: U64, l2: U64, l3: U64): l0 < 0x80u64 || l0 == 0x81u64 ||
+  l0 == 0x82u64 || l0 == 0x83u64 || derLenField(l0, l1, l2, l3) == DER_BAD
+  proof by bv
+
+// derAt's header word unpacks losslessly into tag, header length and content length
+law der_header_unpack(tag: U64, l0: U64, l1: U64, l2: U64, l3: U64): tag > 255u64 ||
+  derLenField(l0, l1, l2, l3) == DER_BAD ||
+  (derTag((tag << 56) | derLenField(l0, l1, l2, l3)) == tag &&
+   derHdr((tag << 56) | derLenField(l0, l1, l2, l3)) == derLenField(l0, l1, l2, l3) >> 48 &&
+   derLen((tag << 56) | derLenField(l0, l1, l2, l3)) == (derLenField(l0, l1, l2, l3) & 0xFFFFFFFFFFFFu64))
+  proof by bv
+
+// A header that fits ends (derEnd) inside [p, end]: the DER walk never leaves its parent
+law der_end_in_range(p: U64, end: U64, tag: U64, l0: U64, l1: U64, l2: U64, l3: U64): tag > 255u64 ||
+  derLenField(l0, l1, l2, l3) == DER_BAD ||
+  !derFits(p, end, derLenField(l0, l1, l2, l3) >> 48, derLenField(l0, l1, l2, l3) & 0xFFFFFFFFFFFFu64) ||
+  (derEnd(p, (tag << 56) | derLenField(l0, l1, l2, l3)) <= end &&
+   derEnd(p, (tag << 56) | derLenField(l0, l1, l2, l3)) >= p +% 2u64)
+  proof by bv
+
+// Host-name comparison: lower is idempotent, changes only A-Z, never yields A-Z, and two
+// bytes fold together only when they are the same letter in two cases
+law lower_idempotent(x: U64): lower(lower(x)) == lower(x)
+  proof by bv
+law lower_only_letters(x: U64): lower(x) == x || (x >= 65u64 && x <= 90u64 && lower(x) == x +% 32u64)
+  proof by bv
+law lower_never_upper(x: U64): lower(x) < 65u64 || lower(x) > 90u64
+  proof by bv
+law lower_folds_case_only(x: U64, y: U64): lower(x) != lower(y) || x == y || (x ^ y) == 32u64
+  proof by bv
+
+// caseDiff is symmetric, reflexive, and zero exactly for case-insensitive equality
+law case_diff_symmetric(x: U64, y: U64): caseDiff(x, y) == caseDiff(y, x) && caseDiff(x, x) == 0u64
+  proof by bv
+law case_diff_letters(x: U64): x < 65u64 || x > 90u64 || caseDiff(x, x +% 32u64) == 0u64
+  proof by bv
+law case_diff_exact(x: U64, y: U64): (caseDiff(x, y) == 0u64) == (lower(x) == lower(y))
   proof by bv

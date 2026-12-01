@@ -13,19 +13,41 @@ through LLVM).
 - **Secrets typed as secrets.** Every key, private key, seed, shared secret, traffic
   secret, IV, HMAC state, ML-KEM secret and Finished MAC is `Secret<..>`, which the
   compiler keeps out of branches, indexes and divisions. A value becomes public only
-  through `declassify`, in 23 reviewed functions (55 calls; `tests/declassify.expect`,
+  through `declassify`, in 27 reviewed functions (59 calls; `tests/declassify.expect`,
   checked on every gate run): ciphertexts and tags, public keys, the randoms sent in the clear, the
   record nonce at the AEAD call, the verdicts of the tag, Finished and all-zero X25519
-  checks, and a record's content length once its padding is scanned. The inner
+  checks, and a record's content length once its padding is scanned. Five of them
+  (`highBytePub`, `nonZeroPub`, `diffStepPub`, `compress10Pub`, `compress4Pub`) exist only
+  so laws can state facts about secret-typed helpers; no export calls them. The inner
   plaintext's content type and padding are found by a scan that reads every byte and
   branches on none, and Finished MACs are compared without a branch.
-- **Proven laws.** 21 laws checked by the Clever kernel (`proof by bv`): nonces are
-  distinct per sequence number (the padded sequence number is the sequence number; XOR
-  with the IV is injective), sealed record lengths stay within the limits and the length
-  field, the sequence number never wraps, opened content stays within its ciphertext, the
-  padding scan's word step is exact, DER lengths are minimal and an element that fits ends
-  in range, the handshake's phase/message table never mixes roles and moves keys only at
-  the right messages, and the AEAD's Poly1305 reduction and rotation steps.
+- **Proven laws.** 135 laws checked by the Clever kernel (`proof by bv`) and one checked
+  by Lean, stated on the functions the engine runs. The proof receipts describe the
+  coverage, and `tools/prove_mutants.py` checks that the laws reject changes to those
+  functions.
+  - *AEAD nonces*: for any IV, distinct sequence numbers give distinct nonces; consecutive
+    records differ in the last byte; the sequence number is usable exactly up to 2^64 - 3
+    and never wraps.
+  - *Record framing*: sealed lengths are exact, injective, fit the 16-bit field and the
+    receiver's buffer; the accepted payload limit is 2^14 plaintext / 2^14 + 256
+    protected, and every accepted record stays inside its buffer region; the opened
+    (length, type) word round-trips and never collides with an error code; the padding
+    scan ends inside the last non-zero word.
+  - *Handshake state machine*: one successor function (`nextPhase`) moves every phase; it
+    moves only on accepted messages, strictly forward, never across roles, at most one
+    HelloRetryRequest per side; connected is reached only through the peer's Finished,
+    Finished only after CertificateVerify, CertificateVerify only after Certificate; the
+    message table never mixes roles. The downgrade sentinel is recognised exactly
+    ("DOWNGRD" 01 / 00), extension walks stay in range and advance, KeyUpdates are bounded.
+  - *Key exchange and key schedule*: X25519MLKEM768 shares are exactly 1216 (client) and
+    1120 (server) bytes with X25519 the last 32, X25519 32; HkdfLabel's length bytes are
+    exact and it always fits HKDF-Expand's buffers.
+  - *Constant-time comparison*: the branch-free diff step is symmetric, reflexive, sticky,
+    order-independent and zero exactly on equality (public and secret variants); ASCII
+    case folding for host names folds only letters.
+  - *Also*: ML-KEM Compress_10 / Compress_4 equal FIPS 203's rounding for every coefficient;
+    DER lengths are minimal, complete and decode in range; the state, work and key-store
+    regions do not overlap; the AEAD's Poly1305 reduction and rotation steps.
 - **Byte-exact where there are vectors.** Both RFC 8448 traces (the simple handshake and
   the HelloRetryRequest one) go through the engine's own transcript and key schedule code
   and give every secret, both Finished MACs and the IVs byte for byte; SHA-2, HMAC

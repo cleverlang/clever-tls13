@@ -13,6 +13,10 @@ package tls13
 // flight a message can trigger, the server's, is under 16.5 KiB)
 const OUT_ROOM: U64 = 20480u64
 
+// The longest record payload accepted under the reading epoch: 2^14 in plaintext, 2^14 +
+// 256 protected (§5.1, §5.2)
+fun recordLimit(epoch: U64): U64 = if (epoch == EPOCH_PLAIN) { MAX_PLAIN } else { MAX_CIPHER }
+
 // A fatal alert: sent once, and the connection is done
 fun fail(st: &mut Bytes, wk: &mut Bytes, ks: &Array<Secret<U8>, 3072>, alert: U64) {
   if (hasFlag(st, F_FAILED)) { return }
@@ -82,8 +86,8 @@ private fun processRecord(st: &mut Bytes, wk: &mut Bytes, ks: &mut Array<Secret<
     if (r == OPEN_OVERFLOW) { return A_RECORD_OVERFLOW }
     if (r == OPEN_SEQ) { return A_INTERNAL_ERROR }
     stSet(st, ST_SKIP_EARLY, 0u64)
-    ct = r & 255u64
-    n = r >> 8
+    ct = openType(r)
+    n = openLen(r)
   }
   if (stGet(st, ST_HS_LEN) != 0u64 && ct != CT_HS) { return A_UNEXPECTED_MESSAGE }
   if (ct == CT_HS) {
@@ -138,7 +142,7 @@ fun connFeed(st: &mut Bytes, wk: &mut Bytes, ks: &mut Array<Secret<U8>, 3072>, i
       stSet(st, ST_IN_LEN, have +% take)
       if (have +% take < REC_HDR) { return used }
       val len = rd16(st, ST_IN +% 3u64)
-      val limit = if (stGet(st, ST_REPOCH) == EPOCH_PLAIN) { MAX_PLAIN } else { MAX_CIPHER }
+      val limit = recordLimit(stGet(st, ST_REPOCH))
       if (len > limit) {
         fail(st, wk, ks, A_RECORD_OVERFLOW)
         return used
@@ -226,3 +230,34 @@ fun connClose(st: &mut Bytes, wk: &mut Bytes, ks: &Array<Secret<U8>, 3072>): Boo
   setFlag(st, F_CLOSED_SENT)
   true
 }
+
+// ---- laws: record framing on input ----
+
+// The limit is 2^14 for plaintext records and 2^14 + 256 for every protected epoch
+law record_limit_plain(len: U64): (len > recordLimit(EPOCH_PLAIN)) == (len > 16384u64)
+  proof by bv
+law record_limit_protected(epoch: U64, len: U64): epoch == EPOCH_PLAIN || (len > recordLimit(epoch)) == (len > 16640u64)
+  proof by bv
+law record_limit_bounded(epoch: U64): recordLimit(epoch) >= MAX_PLAIN && recordLimit(epoch) <= MAX_CIPHER
+  proof by bv
+
+// A record whose length passed the limit check fits the input buffer with its header: the
+// `total > IN_MAX` refusal in connFeed is unreachable, and no record read overruns ST_IN
+law accepted_record_fits_input(epoch: U64, len: U64): len > recordLimit(epoch) || REC_HDR +% len <= IN_MAX
+  proof by bv
+
+// Every byte of an accepted record lies in st[ST_IN, ST_OUT): reassembly never touches
+// the output queue
+law accepted_record_in_region(epoch: U64, len: U64, i: U64): len > recordLimit(epoch) || i >= REC_HDR +% len ||
+  (ST_IN +% i >= ST_IN && ST_IN +% i < ST_OUT)
+  proof by bv
+
+// A protected record that passed the limit and carries a tag opens into a plaintext that
+// fits the work buffer's plaintext area before the message area
+law opened_plaintext_in_region(epoch: U64, len: U64): epoch == EPOCH_PLAIN || len > recordLimit(epoch) || len < TAG_LEN ||
+  WK_PT +% (len -% TAG_LEN) <= WK_MSG
+  proof by bv
+
+// A plaintext record copied to the work buffer stays below the message area
+law plain_record_in_work(len: U64): len > recordLimit(EPOCH_PLAIN) || WK_PT +% len <= WK_MSG
+  proof by bv

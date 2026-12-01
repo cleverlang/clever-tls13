@@ -327,3 +327,31 @@ fun mlkemDecaps(ss: &mut Array<Secret<U8>, 32>, dk: &Array<Secret<U8>, 2400>, ct
   val mask = 0u8 -% ((diff | (0u8 -% diff)) >> 7)   // 0xFF iff ct != ct'
   for (i in 0u64 until 32u64) { ss[i] = g[i] ^ (mask & (g[i] ^ kbar[i])) }
 }
+
+// ---- laws: FIPS 203 compression (Compress_d, §4.2.1) ----
+
+private fun compress10Pub(x: U16): U16 = declassify(compress10(x))
+private fun compress4Pub(x: U16): U8 = declassify(compress4(x))
+
+// The multiply-shift computes Compress_10(x) = round(2^10 / q * x) mod 2^10 exactly, for
+// every coefficient x < q = 3329
+law compress10_spec(x: U16): x >= 3329u16 ||
+  compress10Pub(x).toU32() == (((x.toU32() << 11) +% 3329u32) / 6658u32) & 1023u32
+  proof by bv
+
+// ... and Compress_4(x) = round(2^4 / q * x) mod 2^4
+law compress4_spec(x: U16): x >= 3329u16 ||
+  compress4Pub(x).toU32() == (((x.toU32() << 5) +% 3329u32) / 6658u32) & 15u32
+  proof by bv
+
+// Results fit their bit widths for every input (the encoders' shifts lose nothing)
+law compress10_bounded(x: U16): compress10Pub(x) < 1024u16
+  proof by bv
+law compress4_bounded(x: U16): compress4Pub(x) < 16u8
+  proof by bv
+
+// ByteEncode_4's nibble packing is lossless: both coefficients come back out
+law compress4_pack_lossless(a: U16, b: U16):
+  ((compress4Pub(a) | (compress4Pub(b) << 4)) & 15u8) == compress4Pub(a) &&
+  ((compress4Pub(a) | (compress4Pub(b) << 4)) >> 4) == compress4Pub(b)
+  proof by bv

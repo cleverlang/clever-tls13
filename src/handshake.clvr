@@ -49,11 +49,38 @@ const P_CONNECTED: U64 = 8u64
 const P_S_WAIT_CH: U64 = 9u64
 const P_S_WAIT_CH2: U64 = 10u64      // after a HelloRetryRequest
 const P_S_WAIT_FIN: U64 = 11u64
+const P_NONE: U64 = 0u64             // no phase: accepts nothing (a transition that may not happen)
 
 const KU_MAX: U64 = 32u64            // KeyUpdates accepted in a row without application data
 const EARLY_SKIP_MAX: U64 = 65536u64 // bytes of undecryptable early data a server skips
 
-private const DOWNGRADE: Array<U8, 7> = [0x44u8, 0x4fu8, 0x57u8, 0x4eu8, 0x47u8, 0x52u8, 0x44u8]   // "DOWNGRD"
+// The last eight bytes of a ServerHello random, little-endian, when a TLS 1.3 server
+// negotiated TLS 1.2 ("DOWNGRD" 01) or TLS 1.1 or below ("DOWNGRD" 00) (§4.1.3)
+const DOWNGRADE_TLS12: U64 = 0x014452474e574f44u64
+const DOWNGRADE_TLS11: U64 = 0x004452474e574f44u64
+
+// w (the random's last eight bytes, little-endian) is a downgrade sentinel
+fun downgradeSentinel(w: U64): Bool = (w & 0x00FFFFFFFFFFFFFFu64) == 0x004452474e574f44u64 && (w >> 56) <= 1u64
+
+// The phase after a message of type t was handled in phase p (client: our role; hrr: it
+// was, or we answer with, a HelloRetryRequest), P_NONE when that may not happen. The only
+// place a handshake phase moves (the initial phases are set when a connection is made)
+fun nextPhase(p: U64, t: U64, client: Bool, hrr: Bool): U64 =
+  if (client && t == HT_SERVER_HELLO && hrr && p == P_C_WAIT_SH) { P_C_WAIT_SH2 }
+  else if (client && t == HT_SERVER_HELLO && !hrr && (p == P_C_WAIT_SH || p == P_C_WAIT_SH2)) { P_C_WAIT_EE }
+  else if (client && t == HT_ENCRYPTED_EXTENSIONS && !hrr && p == P_C_WAIT_EE) { P_C_WAIT_CERT_CR }
+  else if (client && t == HT_CERTIFICATE_REQUEST && !hrr && p == P_C_WAIT_CERT_CR) { P_C_WAIT_CERT }
+  else if (client && t == HT_CERTIFICATE && !hrr && (p == P_C_WAIT_CERT_CR || p == P_C_WAIT_CERT)) { P_C_WAIT_CV }
+  else if (client && t == HT_CERTIFICATE_VERIFY && !hrr && p == P_C_WAIT_CV) { P_C_WAIT_FIN }
+  else if (client && t == HT_FINISHED && !hrr && p == P_C_WAIT_FIN) { P_CONNECTED }
+  else if (!client && t == HT_CLIENT_HELLO && hrr && p == P_S_WAIT_CH) { P_S_WAIT_CH2 }
+  else if (!client && t == HT_CLIENT_HELLO && !hrr && (p == P_S_WAIT_CH || p == P_S_WAIT_CH2)) { P_S_WAIT_FIN }
+  else if (!client && t == HT_FINISHED && !hrr && p == P_S_WAIT_FIN) { P_CONNECTED }
+  else if (p == P_CONNECTED && !hrr && (t == HT_KEY_UPDATE || (t == HT_NEW_SESSION_TICKET && client))) { P_CONNECTED }
+  else { P_NONE }
+
+// One more KeyUpdate may be taken after prev in a row (§4.6.3; KU_MAX at most)
+fun kuAllowed(prev: U64): Bool = prev < KU_MAX
 
 inline fun groupBit(g: U64): U64 =
   if (g == GROUP_X25519) { G_X25519 } else if (g == GROUP_MLKEM) { G_MLKEM } else { 0u64 }
@@ -90,10 +117,12 @@ const EXT_BAD: U64 = 0xFFFFFFFFFFFFFFFFu64
 // the extension at p: its end, or EXT_BAD when it does not fit
 private fun extNext(st: &Bytes, p: U64, end: U64): U64 {
   if (p > end || end - p < 4u64) { return EXT_BAD }
-  val l = rd16(st, p +% 2u64)
-  if (l > end - p - 4u64) { return EXT_BAD }
-  p +% 4u64 +% l
+  extSpan(p, end, rd16(st, p +% 2u64))
 }
+
+// the end of an extension at p with a body of l bytes, or EXT_BAD when it does not fit
+fun extSpan(p: U64, end: U64, l: U64): U64 =
+  if (p > end || end - p < 4u64 || l > end - p - 4u64) { EXT_BAD } else { p +% 4u64 +% l }
 
 // OK when b[p, end) is a sequence of whole extensions with no type twice; decode_error or
 // illegal_parameter otherwise
@@ -298,9 +327,7 @@ private fun clientServerHello(st: &mut Bytes, wk: &mut Bytes, ks: &mut Array<Sec
   }
   if (!seenV) {
     // a TLS 1.2 or older ServerHello: a downgrade if its random says so (§4.1.3)
-    val r = b +% 2u64 +% 24u64
-    val sentinel = bytesEq(st, r, DOWNGRADE, 0u64, 7u64) && rd8(st, r +% 7u64) <= 1u64
-    return if (sentinel) { A_ILLEGAL_PARAMETER } else { A_PROTOCOL_VERSION }
+    return if (downgradeSentinel(rd64(st, b +% 2u64 +% 24u64))) { A_ILLEGAL_PARAMETER } else { A_PROTOCOL_VERSION }
   }
   if (!sidOk || cipher != CS_CHACHA20_POLY1305 || comp != 0u64) { return A_ILLEGAL_PARAMETER }
   val phase = stGet(st, ST_PHASE)
@@ -324,7 +351,7 @@ private fun clientServerHello(st: &mut Bytes, wk: &mut Bytes, ks: &mut Array<Sec
     if (n == 0u64) { return A_INTERNAL_ERROR }
     thAddWk(st, wk, WK_MSG, n)
     if (!sendFlight(st, wk, ks, n)) { return A_INTERNAL_ERROR }
-    stSet(st, ST_PHASE, P_C_WAIT_SH2)
+    stSet(st, ST_PHASE, nextPhase(phase, HT_SERVER_HELLO, true, true))
     return OK_BOUNDARY
   }
   if (!seenKs) { return A_MISSING_EXTENSION }
@@ -345,7 +372,7 @@ private fun clientServerHello(st: &mut Bytes, wk: &mut Bytes, ks: &mut Array<Sec
   if (!installKeys(ks, KS_C_HS, KS_W_KEY, KS_W_IV)) { return A_INTERNAL_ERROR }
   stSet(st, ST_WEPOCH, EPOCH_HS)
   stSet(st, ST_WSEQ, 0u64)
-  stSet(st, ST_PHASE, P_C_WAIT_EE)
+  stSet(st, ST_PHASE, nextPhase(phase, HT_SERVER_HELLO, true, false))
   OK_BOUNDARY
 }
 
@@ -376,7 +403,7 @@ private fun clientEncryptedExtensions(st: &mut Bytes, m: U64, ml: U64): U64 {
     x = nx
   }
   thAddSt(st, m, ml +% 4u64)
-  stSet(st, ST_PHASE, P_C_WAIT_CERT_CR)
+  stSet(st, ST_PHASE, nextPhase(stGet(st, ST_PHASE), HT_ENCRYPTED_EXTENSIONS, true, false))
   OK
 }
 
@@ -406,7 +433,7 @@ private fun clientCertificateRequest(st: &mut Bytes, m: U64, ml: U64): U64 {
   stSet(st, ST_CR_LEN, cl +% 1u64)
   setFlag(st, F_CERT_REQ)
   thAddSt(st, m, ml +% 4u64)
-  stSet(st, ST_PHASE, P_C_WAIT_CERT)
+  stSet(st, ST_PHASE, nextPhase(stGet(st, ST_PHASE), HT_CERTIFICATE_REQUEST, true, false))
   OK
 }
 
@@ -461,7 +488,7 @@ private fun clientCertificate(st: &mut Bytes, m: U64, ml: U64): U64 {
   stSet(st, ST_PEER_KEY_ALG, leaf.keyAlg)
   moveWithin(st, ST_PEER_KEY, leaf.keyAt, if (leaf.keyAlg == KEY_ED25519) { 32u64 } else { 65u64 })
   thAddSt(st, m, ml +% 4u64)
-  stSet(st, ST_PHASE, P_C_WAIT_CV)
+  stSet(st, ST_PHASE, nextPhase(stGet(st, ST_PHASE), HT_CERTIFICATE, true, false))
   OK
 }
 
@@ -511,7 +538,7 @@ private fun clientCertificateVerify(st: &mut Bytes, wk: &mut Bytes, m: U64, ml: 
   if (!ok) { return A_DECRYPT_ERROR }
   stSet(st, ST_PEER_SIG, alg)
   thAddSt(st, m, ml +% 4u64)
-  stSet(st, ST_PHASE, P_C_WAIT_FIN)
+  stSet(st, ST_PHASE, nextPhase(stGet(st, ST_PHASE), HT_CERTIFICATE_VERIFY, true, false))
   OK
 }
 
@@ -523,7 +550,7 @@ private fun finishedOk(st: &Bytes, ks: &Array<Secret<U8>, 3072>, base: U64, b: U
   var mac: Array<Secret<U8>, 32> = [0; 32]
   if (!finishedMac(mac, ks, base, h)) { return false }
   var diff: Secret<U8> = 0u8
-  for (i in 0u64 until 32u64) { diff = diff | (mac[i] ^ rd8(st, b +% i).truncU8()) }
+  for (i in 0u64 until 32u64) { diff = diffStepS(diff, mac[i], rd8(st, b +% i).truncU8()) }
   declassify(diff == 0u8)
 }
 
@@ -568,7 +595,7 @@ private fun clientFinished(st: &mut Bytes, wk: &mut Bytes, ks: &mut Array<Secret
   stSet(st, ST_WEPOCH, EPOCH_AP)
   stSet(st, ST_WSEQ, 0u64)
   setFlag(st, F_HS_DONE)
-  stSet(st, ST_PHASE, P_CONNECTED)
+  stSet(st, ST_PHASE, nextPhase(stGet(st, ST_PHASE), HT_FINISHED, true, false))
   OK_BOUNDARY
 }
 
@@ -743,7 +770,7 @@ private fun serverHelloRetry(st: &mut Bytes, wk: &mut Bytes, ks: &Array<Secret<U
   if (!sendCcs(st, wk, ks)) { return A_INTERNAL_ERROR }
   setFlag(st, F_HRR)
   stSet(st, ST_GROUP, group)
-  stSet(st, ST_PHASE, P_S_WAIT_CH2)
+  stSet(st, ST_PHASE, nextPhase(stGet(st, ST_PHASE), HT_CLIENT_HELLO, false, true))
   OK_BOUNDARY
 }
 
@@ -751,7 +778,7 @@ private fun serverHelloRetry(st: &mut Bytes, wk: &mut Bytes, ks: &Array<Secret<U
 // and Finished under the server's handshake key; the application keys
 private fun serverFlight(st: &mut Bytes, wk: &mut Bytes, ks: &mut Array<Secret<U8>, 3072>): U64 {
   val group = stGet(st, ST_GROUP)
-  val shareLen = if (group == GROUP_MLKEM) { MLKEM_SHARE_S } else { 32u64 }
+  val shareLen = keyShareLen(group, false)
   wr8(wk, WK_MSG, HT_SERVER_HELLO)
   var p = putServerHelloHead(st, wk, false, WK_MSG +% 1u64)
   p = put16(wk, p, 6u64 +% 8u64 +% shareLen)
@@ -816,7 +843,7 @@ private fun serverFlight(st: &mut Bytes, wk: &mut Bytes, ks: &mut Array<Secret<U
   if (!installKeys(ks, KS_S_AP, KS_W_KEY, KS_W_IV)) { return A_INTERNAL_ERROR }
   stSet(st, ST_WEPOCH, EPOCH_AP)
   stSet(st, ST_WSEQ, 0u64)
-  stSet(st, ST_PHASE, P_S_WAIT_FIN)
+  stSet(st, ST_PHASE, nextPhase(stGet(st, ST_PHASE), HT_CLIENT_HELLO, false, false))
   OK_BOUNDARY
 }
 
@@ -830,7 +857,7 @@ private fun serverFinished(st: &mut Bytes, ks: &mut Array<Secret<U8>, 3072>, m: 
   stSet(st, ST_RSEQ, 0u64)
   stSet(st, ST_SKIP_EARLY, 0u64)
   setFlag(st, F_HS_DONE)
-  stSet(st, ST_PHASE, P_CONNECTED)
+  stSet(st, ST_PHASE, nextPhase(stGet(st, ST_PHASE), HT_FINISHED, false, false))
   OK_BOUNDARY
 }
 
@@ -853,9 +880,9 @@ private fun peerKeyUpdate(st: &mut Bytes, wk: &mut Bytes, ks: &mut Array<Secret<
   if (ml != 1u64) { return A_DECODE_ERROR }
   val v = rd8(st, m +% 4u64)
   if (v > 1u64) { return A_ILLEGAL_PARAMETER }
-  val count = stGet(st, ST_KU_COUNT) +% 1u64
-  if (count > KU_MAX) { return A_UNEXPECTED_MESSAGE }
-  stSet(st, ST_KU_COUNT, count)
+  val prev = stGet(st, ST_KU_COUNT)
+  if (!kuAllowed(prev)) { return A_UNEXPECTED_MESSAGE }
+  stSet(st, ST_KU_COUNT, prev +% 1u64)
   val peer = if (stGet(st, ST_ROLE) == ROLE_CLIENT) { KS_S_AP } else { KS_C_AP }
   if (!updateSecret(ks, peer, KS_R_KEY, KS_R_IV)) { return A_INTERNAL_ERROR }
   stSet(st, ST_RSEQ, 0u64)
@@ -938,4 +965,177 @@ law one_message_per_phase(p: U64, t: U64, u: U64, c: Bool): !accepts(p, t, c) ||
 // A group's bit is a single bit, and different groups have different bits
 law group_bits(g: U64, h: U64): (groupBit(g) == 0u64 || groupBit(g) == G_X25519 || groupBit(g) == G_MLKEM) &&
   (groupBit(g) == 0u64 || groupBit(g) != groupBit(h) || g == h)
+  proof by bv
+
+// ---- deeper laws: the message table ----
+
+law server_never_accepts_server_hello(p: U64): !accepts(p, HT_SERVER_HELLO, false)
+  proof by bv
+
+// A client accepts server messages only
+law client_accepts_server_messages_only(p: U64, t: U64): !accepts(p, t, true) ||
+  t == HT_SERVER_HELLO || t == HT_ENCRYPTED_EXTENSIONS || t == HT_CERTIFICATE_REQUEST || t == HT_CERTIFICATE ||
+  t == HT_CERTIFICATE_VERIFY || t == HT_FINISHED || t == HT_KEY_UPDATE || t == HT_NEW_SESSION_TICKET
+  proof by bv
+
+// No phase outside the eleven accepts anything (P_NONE included: a refused transition
+// leaves the connection unable to take any message)
+law unknown_phase_accepts_nothing(p: U64, t: U64, c: Bool): (p >= 1u64 && p <= 11u64) || !accepts(p, t, c)
+  proof by bv
+law none_phase_dead(t: U64, c: Bool): !accepts(P_NONE, t, c)
+  proof by bv
+
+// The server's waiting phases accept nothing as a client, the client's nothing as a server
+law server_phases_not_client(p: U64, t: U64): p < P_S_WAIT_CH || !accepts(p, t, true)
+  proof by bv
+law client_phases_not_server(p: U64, t: U64): p < P_C_WAIT_SH || p > P_C_WAIT_FIN || !accepts(p, t, false)
+  proof by bv
+
+// Each server message has exactly its own place
+law encrypted_extensions_only_after_sh(p: U64, c: Bool): !accepts(p, HT_ENCRYPTED_EXTENSIONS, c) || p == P_C_WAIT_EE
+  proof by bv
+law certificate_request_only_before_cert(p: U64, c: Bool): !accepts(p, HT_CERTIFICATE_REQUEST, c) || p == P_C_WAIT_CERT_CR
+  proof by bv
+law certificate_only_after_ee(p: U64, c: Bool): !accepts(p, HT_CERTIFICATE, c) || p == P_C_WAIT_CERT_CR || p == P_C_WAIT_CERT
+  proof by bv
+law ticket_only_client_connected(p: U64, c: Bool): !accepts(p, HT_NEW_SESSION_TICKET, c) || (p == P_CONNECTED && c)
+  proof by bv
+law client_hello_only_server_waiting(p: U64, c: Bool): !accepts(p, HT_CLIENT_HELLO, c) ||
+  (!c && (p == P_S_WAIT_CH || p == P_S_WAIT_CH2))
+  proof by bv
+
+// Once connected, no handshake message but KeyUpdate and NewSessionTicket is taken
+law connected_takes_no_handshake(t: U64, c: Bool): !accepts(P_CONNECTED, t, c) || t == HT_KEY_UPDATE || t == HT_NEW_SESSION_TICKET
+  proof by bv
+
+// A message type TLS 1.3 does not define (or that this stack does not take) is never accepted
+law unknown_type_rejected(p: U64, t: U64, c: Bool): !accepts(p, t, c) ||
+  t == HT_CLIENT_HELLO || t == HT_SERVER_HELLO || t == HT_NEW_SESSION_TICKET || t == HT_ENCRYPTED_EXTENSIONS ||
+  t == HT_CERTIFICATE || t == HT_CERTIFICATE_REQUEST || t == HT_CERTIFICATE_VERIFY || t == HT_FINISHED || t == HT_KEY_UPDATE
+  proof by bv
+
+// ---- deeper laws: the transitions (nextPhase) ----
+
+// A phase moves only on a message its phase accepts, and every accepted message has a
+// successor: the two tables agree
+law transition_requires_acceptance(p: U64, t: U64, c: Bool, h: Bool): nextPhase(p, t, c, h) == P_NONE || accepts(p, t, c)
+  proof by bv
+law accepted_has_successor(p: U64, t: U64, c: Bool): !accepts(p, t, c) || nextPhase(p, t, c, false) != P_NONE
+  proof by bv
+
+// Strict progress: every transition moves forward (or stays connected), so no phase is
+// ever revisited
+law phase_monotonic(p: U64, t: U64, c: Bool, h: Bool): nextPhase(p, t, c, h) == P_NONE ||
+  nextPhase(p, t, c, h) == P_CONNECTED || nextPhase(p, t, c, h) > p
+  proof by bv
+
+// Connected is absorbing: once there, only KeyUpdate / NewSessionTicket keep it there
+law connected_absorbing(t: U64, c: Bool, h: Bool): nextPhase(P_CONNECTED, t, c, h) == P_NONE ||
+  nextPhase(P_CONNECTED, t, c, h) == P_CONNECTED
+  proof by bv
+
+// Application data needs a verified Finished: connected is reached only through the
+// peer's Finished in a waiting-for-Finished phase
+law connected_only_via_finished(p: U64, t: U64, c: Bool, h: Bool): nextPhase(p, t, c, h) != P_CONNECTED ||
+  p == P_CONNECTED || (t == HT_FINISHED && !h && ((c && p == P_C_WAIT_FIN) || (!c && p == P_S_WAIT_FIN)))
+  proof by bv
+
+// The client waits for Finished only after CertificateVerify, CertificateVerify only after
+// Certificate, Certificate only after EncryptedExtensions, and that only after a real
+// (not retry) ServerHello
+law client_finished_after_verify(p: U64, t: U64, h: Bool): nextPhase(p, t, true, h) != P_C_WAIT_FIN ||
+  (p == P_C_WAIT_CV && t == HT_CERTIFICATE_VERIFY)
+  proof by bv
+law client_verify_after_certificate(p: U64, t: U64, h: Bool): nextPhase(p, t, true, h) != P_C_WAIT_CV ||
+  (t == HT_CERTIFICATE && (p == P_C_WAIT_CERT_CR || p == P_C_WAIT_CERT))
+  proof by bv
+law client_certificate_after_ee(p: U64, t: U64, h: Bool): nextPhase(p, t, true, h) != P_C_WAIT_CERT_CR ||
+  (p == P_C_WAIT_EE && t == HT_ENCRYPTED_EXTENSIONS)
+  proof by bv
+law client_ee_after_real_server_hello(p: U64, t: U64, h: Bool): nextPhase(p, t, true, h) != P_C_WAIT_EE ||
+  (t == HT_SERVER_HELLO && !h && (p == P_C_WAIT_SH || p == P_C_WAIT_SH2))
+  proof by bv
+
+// At most one HelloRetryRequest, on either side
+law client_hrr_once(p: U64, t: U64, h: Bool): nextPhase(p, t, true, h) != P_C_WAIT_SH2 || (p == P_C_WAIT_SH && h)
+  proof by bv
+law server_hrr_once(p: U64, t: U64, h: Bool): nextPhase(p, t, false, h) != P_S_WAIT_CH2 || (p == P_S_WAIT_CH && h)
+  proof by bv
+
+// The roles never cross: a client's phases lead to client phases, a server's to server
+// phases (both end connected)
+law transitions_keep_role(p: U64, t: U64, c: Bool, h: Bool): nextPhase(p, t, c, h) == P_NONE ||
+  nextPhase(p, t, c, h) == P_CONNECTED ||
+  (c && nextPhase(p, t, c, h) >= P_C_WAIT_SH && nextPhase(p, t, c, h) <= P_C_WAIT_FIN) ||
+  (!c && nextPhase(p, t, c, h) >= P_S_WAIT_CH && nextPhase(p, t, c, h) <= P_S_WAIT_FIN)
+  proof by bv
+
+// No shortcut to application data: two messages after ServerHello, or after
+// EncryptedExtensions, never connect (Certificate, CertificateVerify and Finished must all
+// come; a CertificateRequest only adds one)
+law client_no_shortcut_after_sh(t1: U64, t2: U64, h1: Bool, h2: Bool):
+  nextPhase(nextPhase(P_C_WAIT_EE, t1, true, h1), t2, true, h2) != P_CONNECTED
+  proof by bv
+law client_no_shortcut_after_cert_cr(t1: U64, t2: U64, h1: Bool, h2: Bool):
+  nextPhase(nextPhase(P_C_WAIT_CERT_CR, t1, true, h1), t2, true, h2) != P_CONNECTED
+  proof by bv
+
+// Nor do two messages after ServerHello's retry: a HelloRetryRequest restarts nothing
+law client_no_shortcut_after_hrr(t1: U64, t2: U64, h1: Bool, h2: Bool):
+  nextPhase(nextPhase(P_C_WAIT_SH2, t1, true, h1), t2, true, h2) != P_CONNECTED
+  proof by bv
+
+// From the certificate phase, Finished is reached in two steps only by Certificate then
+// CertificateVerify: the server's key is always checked before its Finished is
+law cert_then_verify_before_finished(t1: U64, t2: U64, h1: Bool, h2: Bool):
+  nextPhase(nextPhase(P_C_WAIT_CERT_CR, t1, true, h1), t2, true, h2) != P_C_WAIT_FIN ||
+  (t1 == HT_CERTIFICATE && t2 == HT_CERTIFICATE_VERIFY)
+  proof by bv
+
+// A server connects only after a ClientHello and the client's Finished
+law server_needs_hello_and_finished(t1: U64, h1: Bool): nextPhase(P_S_WAIT_CH, t1, false, h1) != P_CONNECTED
+  proof by bv
+
+// A phase is never its own successor while the handshake runs
+law no_handshake_self_loop(p: U64, t: U64, c: Bool, h: Bool): p == P_CONNECTED || nextPhase(p, t, c, h) != p ||
+  p == P_NONE
+  proof by bv
+
+// Every successor is a defined phase
+law next_phase_defined(p: U64, t: U64, c: Bool, h: Bool): nextPhase(p, t, c, h) <= P_S_WAIT_FIN
+  proof by bv
+
+// ---- deeper laws: downgrade protection, extensions, KeyUpdate ----
+
+// The downgrade sentinel (§4.1.3) is recognised exactly: "DOWNGRD" then 01 or 00
+law downgrade_exact(w: U64): downgradeSentinel(w) == (w == DOWNGRADE_TLS12 || w == DOWNGRADE_TLS11)
+  proof by bv
+
+// ... byte for byte as RFC 8446 spells it
+law downgrade_bytes(w: U64): !downgradeSentinel(w) ||
+  ((w & 255u64) == 0x44u64 && ((w >> 8) & 255u64) == 0x4fu64 && ((w >> 16) & 255u64) == 0x57u64 &&
+   ((w >> 24) & 255u64) == 0x4eu64 && ((w >> 32) & 255u64) == 0x47u64 && ((w >> 40) & 255u64) == 0x52u64 &&
+   ((w >> 48) & 255u64) == 0x44u64 && (w >> 56) <= 1u64)
+  proof by bv
+
+// Any other final byte is not a sentinel (a TLS 1.3 random that merely starts the same)
+law downgrade_last_byte(w: U64): (w >> 56) <= 1u64 || !downgradeSentinel(w)
+  proof by bv
+
+// An extension that fits ends strictly after its start and within the block, at exactly
+// 4 + its length: the walk never reads out of range and always advances
+law ext_span_in_bounds(p: U64, end: U64, l: U64): extSpan(p, end, l) == EXT_BAD ||
+  (extSpan(p, end, l) > p && extSpan(p, end, l) <= end && extSpan(p, end, l) -% p == 4u64 +% l)
+  proof by bv
+
+// ... and fits exactly when the block holds it (lengths are 16-bit; the block ends below
+// the sentinel)
+law ext_span_exact(p: U64, end: U64, l: U64): l > 0xFFFFu64 || end == EXT_BAD ||
+  (extSpan(p, end, l) != EXT_BAD) == (p <= end && end -% p >= 4u64 +% l)
+  proof by bv
+
+// KeyUpdate: at most KU_MAX in a row; the counter stays bounded and never wraps
+law key_update_bounded(prev: U64): !kuAllowed(prev) || (prev +% 1u64 <= KU_MAX && prev +% 1u64 > prev)
+  proof by bv
+law key_update_refused_at_limit(prev: U64): prev < KU_MAX || !kuAllowed(prev)
   proof by bv

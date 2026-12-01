@@ -67,10 +67,21 @@ fun hkdfExtract(prk: &mut Array<Secret<U8>, 32>, salt: &Slice<Secret<U8>>, ikm: 
 // most 2 + 1 + 255 + 1 + 255)
 const INFO_MAX: U64 = 514u64
 
+// HKDF-Expand's arguments are in range: info at most INFO_MAX, L at most 255 hashes
+inline fun expandArgsOk(infoLen: U64, outLen: U64): Bool = infoLen <= INFO_MAX && outLen <= 255u64 *% HASH_LEN
+
+// HKDF-Expand-Label's arguments are in range (RFC 8446 §7.1): L fits uint16 and Expand's
+// limit, "tls13 " + label fits opaque<7..255>, the context opaque<0..255>
+inline fun labelArgsOk(outLen: U64, labelLen: U64, ctxLen: U64): Bool = labelLen <= 249u64 && ctxLen <= 255u64 && outLen <= 255u64
+
+// The length of HkdfLabel: uint16 length, the label's length byte, "tls13 " + label, the
+// context's length byte, the context
+fun labelInfoLen(labelLen: U64, ctxLen: U64): U64 = 2u64 +% 1u64 +% (6u64 +% labelLen) +% 1u64 +% ctxLen
+
 // HKDF-Expand(PRK, info, L) into out (L = out.len, at most 255 * 32): T(i) = HMAC(PRK,
 // T(i-1) || info || i). Returns false (out untouched) when info or L is too long.
 fun hkdfExpand(out: &mut Slice<Secret<U8>>, prk: &Slice<Secret<U8>>, info: &Slice<Secret<U8>>): Bool {
-  if (info.len > INFO_MAX || out.len > 255u64 * HASH_LEN) { return false }
+  if (!expandArgsOk(info.len, out.len)) { return false }
   val k = hmacKey(prk)
   hkdfExpandWith(out, k, info)
 }
@@ -78,7 +89,7 @@ fun hkdfExpand(out: &mut Slice<Secret<U8>>, prk: &Slice<Secret<U8>>, info: &Slic
 // HKDF-Expand with the PRK's HMAC key already made (one secret, several expansions: the
 // key and the IV of a traffic secret, the secrets derived from one)
 fun hkdfExpandWith(out: &mut Slice<Secret<U8>>, k: &HmacKey, info: &Slice<Secret<U8>>): Bool {
-  if (info.len > INFO_MAX || out.len > 255u64 * HASH_LEN) { return false }
+  if (!expandArgsOk(info.len, out.len)) { return false }
   // msg = T(i-1) || info || i; T(0) is empty
   var msg: Array<Secret<U8>, 547> = [0; 547]
   var t: Array<Secret<U8>, 32> = [0; 32]
@@ -106,14 +117,14 @@ fun hkdfExpandWith(out: &mut Slice<Secret<U8>>, k: &HmacKey, info: &Slice<Secret
 // HKDF-Expand(secret, HkdfLabel, L), HkdfLabel = uint16 L || opaque label<7..255> =
 // "tls13 " + label || opaque context<0..255>. False when label or context is too long.
 fun expandLabel(out: &mut Slice<Secret<U8>>, secret: &Slice<Secret<U8>>, label: &Slice<U8>, ctx: &Slice<U8>): Bool {
-  if (label.len > 249u64 || ctx.len > 255u64 || out.len > 255u64) { return false }
+  if (!labelArgsOk(out.len, label.len, ctx.len)) { return false }
   val k = hmacKey(secret)
   expandLabelWith(out, k, label, ctx)
 }
 
 // HKDF-Expand-Label with the secret's HMAC key already made
 fun expandLabelWith(out: &mut Slice<Secret<U8>>, k: &HmacKey, label: &Slice<U8>, ctx: &Slice<U8>): Bool {
-  if (label.len > 249u64 || ctx.len > 255u64 || out.len > 255u64) { return false }
+  if (!labelArgsOk(out.len, label.len, ctx.len)) { return false }
   var info: Array<Secret<U8>, 514> = [0; 514]
   info[0] = (out.len >> 8).truncU8()
   info[1] = out.len.truncU8()
@@ -123,7 +134,7 @@ fun expandLabelWith(out: &mut Slice<Secret<U8>>, k: &HmacKey, label: &Slice<U8>,
   val c = 9u64 + label.len
   if (c < 514u64) { info[c] = ctx.len.truncU8() }
   for (j in 0u64 until ctx.len) { if (c + 1u64 + j < 514u64) { info[c + 1u64 + j] = ctx[j] } }
-  val n = c + 1u64 + ctx.len
+  val n = labelInfoLen(label.len, ctx.len)
   hkdfExpandWith(out, k, info.sub(0u64, if (n <= 514u64) { n } else { 514u64 }))
 }
 
@@ -134,3 +145,46 @@ fun deriveSecret(out: &mut Array<Secret<U8>, 32>, secret: &Slice<Secret<U8>>, la
 
 fun deriveSecretWith(out: &mut Array<Secret<U8>, 32>, k: &HmacKey, label: &Slice<U8>, hash: &Slice<U8>): Bool =
   expandLabelWith(out.sub(0u64, 32u64), k, label, hash)
+
+// ---- laws: HKDF-Expand-Label framing (RFC 8446 §7.1) ----
+
+// HkdfLabel always fits the info buffer and Expand's limit: the `n <= 514` clamp in
+// expandLabelWith never truncates
+law label_info_fits(o: U64, l: U64, c: U64): !labelArgsOk(o, l, c) ||
+  (labelInfoLen(l, c) <= INFO_MAX && expandArgsOk(labelInfoLen(l, c), o))
+  proof by bv
+
+// The label's length byte is exactly 6 + label length (one byte, at least "tls13 ")
+law label_len_byte_exact(o: U64, l: U64, c: U64): !labelArgsOk(o, l, c) ||
+  ((6u64 +% l).truncU8().toU64() == 6u64 +% l && 6u64 +% l >= 6u64)
+  proof by bv
+
+// The uint16 length L is encoded exactly in its two bytes
+law label_out_len_exact(o: U64, l: U64, c: U64): !labelArgsOk(o, l, c) ||
+  (((o >> 8).truncU8().toU64() << 8) | o.truncU8().toU64()) == o
+  proof by bv
+
+// The context's length byte is exact, and the context ends where HkdfLabel ends
+law label_ctx_exact(o: U64, l: U64, c: U64): !labelArgsOk(o, l, c) ||
+  (c.truncU8().toU64() == c && (9u64 +% l) < 514u64 && (9u64 +% l) +% 1u64 +% c == labelInfoLen(l, c))
+  proof by bv
+
+// HkdfLabel's length is its parts' sum, and two labels of different lengths (same
+// context) give different HkdfLabels
+law label_info_injective(l1: U64, l2: U64, c: U64): l1 > 249u64 || l2 > 249u64 || c > 255u64 || l1 == l2 ||
+  labelInfoLen(l1, c) != labelInfoLen(l2, c)
+  proof by bv
+
+// Expand's message T(i-1) || info || i fits its 547-byte buffer: the guards in
+// hkdfExpandWith never drop a byte
+law expand_msg_fits(il: U64, ol: U64): !expandArgsOk(il, ol) || HASH_LEN +% il +% 1u64 <= 547u64
+  proof by bv
+
+// 255 rounds always produce the whole output (L <= 255 * HashLen)
+law expand_rounds_enough(il: U64, ol: U64): !expandArgsOk(il, ol) || (ol +% 31u64) >> 5 <= 255u64
+  proof by bv
+
+// Every traffic-key derivation used here (32-byte secrets and keys, 12-byte IVs, the
+// labels of at most 12 bytes, contexts of at most 32) is in range
+law key_schedule_args_ok(o: U64, l: U64, c: U64): o > 32u64 || l > 12u64 || c > 32u64 || labelArgsOk(o, l, c)
+  proof by bv

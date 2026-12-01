@@ -5,8 +5,8 @@
 #   tests/run.sh --full     300,000 fuzz cases under ASan/UBSan, 100,000 replayed in each wasm
 #
 #  1. obligations: `clever check`; `clever prove` of every module with laws (all proven,
-#     cached in out/prove-cache) and of the API (the @noabort obligations exactly as
-#     tests/noabort.expect); `--require-noabort` for C, `clever wasm --direct` and the
+#     cached in out/prove-cache); the C build's @noabort report matches
+#     tests/noabort.expect; `--require-noabort` for C, `clever wasm --direct` and the
 #     LLVM route; the emitted C holds no trap instruction, and no trap check is reachable
 #     from an export in either wasm module (tools/wasm_traps.py); tools/sites.py finds no
 #     trap site in the package's own code on either target
@@ -47,9 +47,14 @@ for f in $(grep -l '^law' src/*.clvr); do
   if grep -Eq '^(FAILED|failed|unproven)' "$OUT/prove.log"; then cat "$OUT/prove.log"; fail "a law of $f is not proven"; fi
   echo "   $f: $(grep -c '^proven' "$OUT/prove.log") laws proven"
 done
-tools/heavy.sh tools/prove.sh src/api.clvr "$OUT/api.proofs.json" > "$OUT/prove.log" 2>&1 || { cat "$OUT/prove.log"; fail "clever prove src/api.clvr"; }
-grep '^noabort' "$OUT/prove.log" | sed -E 's/ +/ /g' | diff -u tests/noabort.expect - || fail "the @noabort obligations differ from tests/noabort.expect"
-$C c src/api.clvr --require-noabort -o "$OUT/tls13.c" > "$OUT/noabort.log" 2>&1 || { cat "$OUT/noabort.log"; fail "--require-noabort (C)"; }
+$C c src/api.clvr --require-noabort --trust-report "$OUT/tls13.trust.json" --no-env -o "$OUT/tls13.c" > "$OUT/noabort.log" 2>&1 || { cat "$OUT/noabort.log"; fail "--require-noabort (C)"; }
+python3 -I -c '
+import json, sys
+for row in json.load(sys.stdin)["rows"]:
+    if row["section"] == "proven" and row["label"] == "noabort":
+        for item in row["items"]:
+            print(f"noabort {item}")
+' < "$OUT/tls13.trust.json" | diff -u tests/noabort.expect - || fail "the @noabort obligations differ from tests/noabort.expect"
 $C header src/api.clvr -o "$OUT/tls13.h"
 $C wasm src/api.clvr --direct --require-noabort -o "$OUT/tls13.direct.wasm" > "$OUT/noabort.log" 2>&1 || { cat "$OUT/noabort.log"; fail "--require-noabort (wasm --direct)"; }
 $C wasm src/api.clvr --require-noabort -o "$OUT/tls13.llvm.wasm" > "$OUT/noabort.log" 2>&1 || { cat "$OUT/noabort.log"; fail "--require-noabort (wasm, LLVM)"; }
@@ -59,8 +64,8 @@ for m in direct llvm; do
   python3 -I tools/wasm_traps.py "$OUT/tls13.$m.wasm" > "$OUT/traps.$m.log" || { cat "$OUT/traps.$m.log"; fail "a trap check is reachable in the $m wasm"; }
 done
 for target in c wasm; do
-  sites=$(python3 -I tools/sites.py src/api.clvr --target $target 2>&1 | grep -c '^src/' || true)
-  [[ $sites == 0 ]] || { python3 -I tools/sites.py src/api.clvr --target $target | grep '^src/'; fail "trap sites in the package ($target)"; }
+  python3 -I tools/sites.py src/api.clvr --target "$target" > "$OUT/sites.$target.log" || fail "clever checks ($target)"
+  if grep '^src/' "$OUT/sites.$target.log"; then fail "trap sites in the package ($target)"; fi
 done
 echo "   $(wc -l < tests/noabort.expect | tr -d " ") exports @noabort(strict); no trap instruction in the C, none reachable in either wasm"
 

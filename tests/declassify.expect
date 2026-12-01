@@ -13,11 +13,15 @@ edbase.clvr x25519Base 1
 handshake.clvr finishedOk 1
 handshake.clvr putFinished 1
 kex.clvr x25519Shared 1
+layout.clvr diffStepPub 1
 mlkem.clvr mlkemKeygen 2
 mlkem.clvr mlkemEncaps 1
 mlkem.clvr mlkemDecaps 1
+mlkem.clvr compress10Pub 1
+mlkem.clvr compress4Pub 1
 record.clvr recordNonce 1
 record.clvr innerEnd 1
 record.clvr highBytePub 1
+record.clvr nonZeroPub 1
 sign.clvr encodeMulB 1
 sign.clvr ed25519Sign 1

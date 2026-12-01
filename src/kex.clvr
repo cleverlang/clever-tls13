@@ -18,6 +18,20 @@ import crypto.{x25519, mlkem768CheckEk}
 const EK_LEN: U64 = 1184u64
 const MLKEM_SHARE_C: U64 = 1216u64
 const MLKEM_SHARE_S: U64 = 1120u64
+const MLKEM_CT_LEN: U64 = 1088u64
+const X25519_LEN: U64 = 32u64
+
+// The key share a group's offer (client) or answer (server) must have: 32 bytes for
+// X25519; for X25519MLKEM768 the encapsulation key (client) or ciphertext (server)
+// followed by the X25519 key; 0 for any other group
+fun keyShareLen(group: U64, client: Bool): U64 =
+  if (group == GROUP_X25519) { X25519_LEN }
+  else if (group == GROUP_MLKEM) { if (client) { EK_LEN +% X25519_LEN } else { MLKEM_CT_LEN +% X25519_LEN } }
+  else { 0u64 }
+
+// The shared secret's length: X25519's 32 bytes, or ML-KEM's 32 then X25519's 32
+fun sharedLen(group: U64): U64 =
+  if (group == GROUP_X25519) { 32u64 } else if (group == GROUP_MLKEM) { 64u64 } else { 0u64 }
 
 // the secret at ks[at, +32) into a local array
 private fun ks32(out: &mut Array<Secret<U8>, 32>, ks: &Array<Secret<U8>, 3072>, at: U64) {
@@ -34,7 +48,7 @@ private fun x25519Shared(st: &Bytes, ks: &mut Array<Secret<U8>, 3072>, at: U64, 
   var ss: Array<Secret<U8>, 32> = [0; 32]
   x25519(ss, priv, u)
   var acc: Secret<U8> = 0u8
-  for (i in 0u64 until 32u64) { acc = acc | ss[i] }
+  for (i in 0u64 until 32u64) { acc = diffStepS(acc, ss[i], 0u8) }
   for (i in 0u64 until 32u64) { if (dst +% i < 3072u64) { ks[dst +% i] = ss[i] } }
   !declassify(acc == 0u8)
 }
@@ -64,13 +78,13 @@ fun kexClientMlkem(st: &mut Bytes, ks: &mut Array<Secret<U8>, 3072>) {
 // the client, from the server's share at st[at, +n) for group: the shared secret into ks;
 // OK or an alert
 fun kexClientFinish(st: &mut Bytes, ks: &mut Array<Secret<U8>, 3072>, group: U64, at: U64, n: U64): U64 {
+  val want = keyShareLen(group, false)
+  if (want == 0u64 || n != want) { return A_ILLEGAL_PARAMETER }
   if (group == GROUP_X25519) {
-    if (n != 32u64) { return A_ILLEGAL_PARAMETER }
     if (!x25519Shared(st, ks, at, KS_SHARED)) { return A_ILLEGAL_PARAMETER }
-    stSet(st, ST_SHARED_LEN, 32u64)
+    stSet(st, ST_SHARED_LEN, sharedLen(group))
     return OK
   }
-  if (group != GROUP_MLKEM || n != MLKEM_SHARE_S) { return A_ILLEGAL_PARAMETER }
   var ct: Array<U8, 1088> = [0; 1088]
   for (i in 0u64 until 1088u64) { ct[i] = rd8(st, at +% i).truncU8() }
   var dk: Array<Secret<U8>, 2400> = [0; 2400]
@@ -78,8 +92,8 @@ fun kexClientFinish(st: &mut Bytes, ks: &mut Array<Secret<U8>, 3072>, group: U64
   var ss: Array<Secret<U8>, 32> = [0; 32]
   mlkemDecaps(ss, dk, ct)
   for (i in 0u64 until 32u64) { if (KS_SHARED +% i < 3072u64) { ks[KS_SHARED +% i] = ss[i] } }
-  if (!x25519Shared(st, ks, at +% 1088u64, KS_SHARED +% 32u64)) { return A_ILLEGAL_PARAMETER }
-  stSet(st, ST_SHARED_LEN, 64u64)
+  if (!x25519Shared(st, ks, at +% MLKEM_CT_LEN, KS_SHARED +% 32u64)) { return A_ILLEGAL_PARAMETER }
+  stSet(st, ST_SHARED_LEN, sharedLen(group))
   OK
 }
 
@@ -90,14 +104,14 @@ fun kexServer(st: &mut Bytes, ks: &mut Array<Secret<U8>, 3072>, group: U64, at: 
   ks32(priv, ks, KS_X25519)
   var pub: Array<U8, 32> = [0; 32]
   x25519Base(pub, priv)
+  val want = keyShareLen(group, true)
+  if (want == 0u64 || n != want) { return A_ILLEGAL_PARAMETER }
   if (group == GROUP_X25519) {
-    if (n != 32u64) { return A_ILLEGAL_PARAMETER }
     if (!x25519Shared(st, ks, at, KS_SHARED)) { return A_ILLEGAL_PARAMETER }
     for (i in 0u64 until 32u64) { wr8(st, ST_KS_PUB +% i, pub[i].toU64()) }
-    stSet(st, ST_SHARED_LEN, 32u64)
+    stSet(st, ST_SHARED_LEN, sharedLen(group))
     return OK
   }
-  if (group != GROUP_MLKEM || n != MLKEM_SHARE_C) { return A_ILLEGAL_PARAMETER }
   var ek: Array<U8, 1184> = [0; 1184]
   for (i in 0u64 until 1184u64) { ek[i] = rd8(st, at +% i).truncU8() }
   if (!mlkem768CheckEk(ek)) { return A_ILLEGAL_PARAMETER }
@@ -109,7 +123,51 @@ fun kexServer(st: &mut Bytes, ks: &mut Array<Secret<U8>, 3072>, group: U64, at: 
   for (i in 0u64 until 32u64) { if (KS_SHARED +% i < 3072u64) { ks[KS_SHARED +% i] = ss[i] } }
   if (!x25519Shared(st, ks, at +% EK_LEN, KS_SHARED +% 32u64)) { return A_ILLEGAL_PARAMETER }
   for (i in 0u64 until 1088u64) { wr8(st, ST_KS_PUB +% i, ct[i].toU64()) }
-  for (i in 0u64 until 32u64) { wr8(st, ST_KS_PUB +% 1088u64 +% i, pub[i].toU64()) }
-  stSet(st, ST_SHARED_LEN, 64u64)
+  for (i in 0u64 until 32u64) { wr8(st, ST_KS_PUB +% MLKEM_CT_LEN +% i, pub[i].toU64()) }
+  stSet(st, ST_SHARED_LEN, sharedLen(group))
   OK
 }
+
+// ---- laws: post-quantum key-share framing ----
+
+// X25519MLKEM768 shares are exactly the FIPS 203 / RFC 7748 sizes: the client's 1184-byte
+// encapsulation key + 32-byte X25519 key = 1216, the server's 1088-byte ciphertext + 32 =
+// 1120; an X25519 share is 32 bytes either way
+law hybrid_share_sizes(c: Bool): keyShareLen(GROUP_MLKEM, true) == MLKEM_SHARE_C && MLKEM_SHARE_C == 1216u64 &&
+  keyShareLen(GROUP_MLKEM, false) == MLKEM_SHARE_S && MLKEM_SHARE_S == 1120u64 &&
+  keyShareLen(GROUP_X25519, c) == 32u64
+  proof by bv
+
+// Every share length is one of the three, and only a known group has one (the same groups
+// that have a group bit)
+law share_len_cases(g: U64, c: Bool): keyShareLen(g, c) == 0u64 || keyShareLen(g, c) == 32u64 ||
+  keyShareLen(g, c) == 1216u64 || keyShareLen(g, c) == 1120u64
+  proof by bv
+law share_len_iff_group(g: U64, c: Bool): (keyShareLen(g, c) != 0u64) == (groupBit(g) != 0u64)
+  proof by bv
+
+// The X25519 key is the last 32 bytes of a hybrid share: at the encapsulation key's end
+// (client) or the ciphertext's (server)
+law hybrid_x25519_tail(c: Bool): keyShareLen(GROUP_MLKEM, c) -% X25519_LEN == (if (c) { EK_LEN } else { MLKEM_CT_LEN })
+  proof by bv
+
+// A client's share can never be mistaken for a server's (or the reverse): the hybrid
+// lengths differ, so a reflected share is refused
+law hybrid_roles_distinct(g: U64): g != GROUP_MLKEM || keyShareLen(g, true) != keyShareLen(g, false)
+  proof by bv
+
+// Our share, written at ST_KS_PUB, ends before the configured certificate
+law share_fits_state(g: U64, c: Bool, i: U64): i >= keyShareLen(g, c) || ST_KS_PUB +% i < ST_CERT
+  proof by bv
+
+// Any share fits a single handshake record and its ServerHello / ClientHello extension
+// length field
+law share_fits_extension(g: U64, c: Bool): keyShareLen(g, c) +% 4u64 <= 0xFFFFu64 && keyShareLen(g, c) <= MAX_PLAIN
+  proof by bv
+
+// The shared secret is 32 bytes (X25519) or 64 (ML-KEM then X25519), exactly when a share
+// exists, and stays inside its key-store slot before the handshake secret
+law shared_len_matches_share(g: U64, c: Bool): (sharedLen(g) == 0u64) == (keyShareLen(g, c) == 0u64) &&
+  (sharedLen(g) == 0u64 || sharedLen(g) == 32u64 || sharedLen(g) == 64u64) &&
+  KS_SHARED +% sharedLen(g) <= KS_HS
+  proof by bv

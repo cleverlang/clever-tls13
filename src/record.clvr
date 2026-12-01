@@ -121,6 +121,10 @@ fun innerEnd(p: &Slice<Secret<U8>>): U64 {
 // The payload of a protected record of n content bytes: content, type, tag
 fun sealedLen(n: U64): U64 = n +% 1u64 +% TAG_LEN
 
+// A record may still be protected under sequence number seq: the number after it is
+// below SEQ_LAST, so the sequence number never wraps (§5.3)
+fun seqUsable(seq: U64): Bool = seq < SEQ_LAST -% 1u64
+
 // Appends one record holding wk[at, at + n) of content type ct to the output: plaintext
 // before keys, else protected (inner plaintext content || ct, no padding: wk[at + n] is
 // overwritten, and restored). False, with nothing appended, when it does not fit, n is
@@ -142,7 +146,7 @@ fun sealRecord(st: &mut Bytes, wk: &mut Bytes, ks: &Array<Secret<U8>, 3072>, at:
   val len = sealedLen(n)
   if (OUT_MAX - ol < REC_HDR +% len) { return false }
   val seq = stGet(st, ST_WSEQ)
-  if (seq >= SEQ_LAST -% 1u64) { return false }
+  if (!seqUsable(seq)) { return false }
   var hdr: Array<U8, 5> = [23u8, 3u8, 3u8, 0u8, 0u8]
   hdr[3] = (len >> 8).truncU8()
   hdr[4] = len.truncU8()
@@ -169,6 +173,11 @@ const OPEN_EMPTY: U64 = 0xFFFFFFFFFFFFFF02u64     // no non-zero byte: no conten
 const OPEN_OVERFLOW: U64 = 0xFFFFFFFFFFFFFF03u64  // content above MAX_PLAIN
 const OPEN_SEQ: U64 = 0xFFFFFFFFFFFFFF04u64       // the sequence number is exhausted
 
+// An opened record: its content length and content type in one word, and back
+fun openPack(n: U64, ct: U64): U64 = (n << 8) | ct
+fun openLen(r: U64): U64 = r >> 8
+fun openType(r: U64): U64 = r & 255u64
+
 // Decrypts the protected record in st[ST_IN, ST_IN + 5 + len) with the reading key into
 // wk[WK_PT, ..): the content is left at WK_PT. The sequence number advances only when the
 // record authenticates.
@@ -177,7 +186,7 @@ fun openRecord(st: &mut Bytes, wk: &mut Bytes, ks: &Array<Secret<U8>, 3072>, len
     return OPEN_BAD_MAC
   }
   val seq = stGet(st, ST_RSEQ)
-  if (seq >= SEQ_LAST -% 1u64) { return OPEN_SEQ }
+  if (!seqUsable(seq)) { return OPEN_SEQ }
   var hdr: Array<U8, 5> = [0; 5]
   for (j in 0u64 until 5u64) { hdr[j] = rd8(st, ST_IN +% j).truncU8() }
   var tag: Array<U8, 16> = [0; 16]
@@ -194,7 +203,7 @@ fun openRecord(st: &mut Bytes, wk: &mut Bytes, ks: &Array<Secret<U8>, 3072>, len
   if (end == 0u64) { return OPEN_EMPTY }
   val n = end -% 1u64
   if (n > MAX_PLAIN) { return OPEN_OVERFLOW }
-  (n << 8) | rd8(wk, WK_PT +% n)
+  openPack(n, rd8(wk, WK_PT +% n))
 }
 
 // ---- laws ----
@@ -235,4 +244,116 @@ law high_byte_zero(w: U64): w != 0u64 || highBytePub(w) == 0u64
 law high_byte_exact(w: U64): w == 0u64 || (highBytePub(w) >= 1u64 && highBytePub(w) <= 8u64 &&
   ((w >> (8u64 *% (highBytePub(w) -% 1u64))) & 255u64) != 0u64 &&
   (highBytePub(w) == 8u64 || (w >> (8u64 *% highBytePub(w))) == 0u64))
+  proof by bv
+
+// ---- deeper record-layer laws (nonce uniqueness, sequence numbers, framing) ----
+
+// AEAD nonce uniqueness over the whole nonce: for any IV, two different sequence numbers
+// give nonces that differ in at least one of the eight bytes the sequence number covers
+law nonce_unique_per_seq(s1: U64, s2: U64, v4: U8, v5: U8, v6: U8, v7: U8, v8: U8, v9: U8, v10: U8, v11: U8):
+  s1 == s2 ||
+  (v4 ^ nonceByte(s1, 4u64).truncU8()) != (v4 ^ nonceByte(s2, 4u64).truncU8()) ||
+  (v5 ^ nonceByte(s1, 5u64).truncU8()) != (v5 ^ nonceByte(s2, 5u64).truncU8()) ||
+  (v6 ^ nonceByte(s1, 6u64).truncU8()) != (v6 ^ nonceByte(s2, 6u64).truncU8()) ||
+  (v7 ^ nonceByte(s1, 7u64).truncU8()) != (v7 ^ nonceByte(s2, 7u64).truncU8()) ||
+  (v8 ^ nonceByte(s1, 8u64).truncU8()) != (v8 ^ nonceByte(s2, 8u64).truncU8()) ||
+  (v9 ^ nonceByte(s1, 9u64).truncU8()) != (v9 ^ nonceByte(s2, 9u64).truncU8()) ||
+  (v10 ^ nonceByte(s1, 10u64).truncU8()) != (v10 ^ nonceByte(s2, 10u64).truncU8()) ||
+  (v11 ^ nonceByte(s1, 11u64).truncU8()) != (v11 ^ nonceByte(s2, 11u64).truncU8())
+  proof by bv
+
+// The four high nonce bytes are the IV's own (the padding is zero), for every position
+law nonce_pad_is_zero(seq: U64, i: U64): i >= 4u64 || nonceByte(seq, i) == 0u64
+  proof by bv
+
+// Positions past the 12-byte nonce contribute nothing
+law nonce_past_end_zero(seq: U64, i: U64): i <= 11u64 || nonceByte(seq, i) == 0u64
+  proof by bv
+
+// Every padded-sequence byte is a byte: recordNonce's truncation to U8 loses nothing
+law nonce_byte_truncation_exact(seq: U64, i: U64): nonceByte(seq, i) <= 255u64 &&
+  nonceByte(seq, i).truncU8().toU64() == nonceByte(seq, i)
+  proof by bv
+
+// Consecutive records never share a nonce: the last byte always changes
+law nonce_next_record_differs(seq: U64, v: U8):
+  (v ^ nonceByte(seq, 11u64).truncU8()) != (v ^ nonceByte(seq +% 1u64, 11u64).truncU8())
+  proof by bv
+
+// Byte i of the nonce (4 <= i <= 11) is byte 11 - i of seq, little-endian
+law nonce_byte_position(seq: U64, i: U64): i < 4u64 || i > 11u64 ||
+  nonceByte(seq, i) == ((seq >> (8u64 *% (11u64 -% i))) & 255u64)
+  proof by bv
+
+// A usable sequence number advances without wrapping and never reaches SEQ_LAST
+law seq_usable_advances(seq: U64): !seqUsable(seq) || (seq +% 1u64 > seq && seq +% 1u64 < SEQ_LAST)
+  proof by bv
+
+// Exactly the numbers 0 .. 2^64 - 3 are usable
+law seq_usable_exact(seq: U64): seqUsable(seq) == (seq <= 0xFFFFFFFFFFFFFFFDu64)
+  proof by bv
+
+// Usability is downward closed: the sequence counts up through usable numbers only
+law seq_usable_downward(a: U64, b: U64): !seqUsable(b) || a > b || seqUsable(a)
+  proof by bv
+
+// After a KeyUpdate or a key change the sequence number restarts at 0, which is usable
+law seq_restart_usable(seq: U64): seq != 0u64 || seqUsable(seq)
+  proof by bv
+
+// sealedLen is exact (the receiver recovers n) and injective
+law sealed_len_exact(n: U64): n > MAX_PLAIN || sealedLen(n) -% 17u64 == n
+  proof by bv
+law sealed_len_injective(a: U64, b: U64): a > MAX_PLAIN || b > MAX_PLAIN || a == b || sealedLen(a) != sealedLen(b)
+  proof by bv
+
+// A record sealed here always fits a receiver's input buffer with its header
+law sealed_record_fits_input(n: U64): n > MAX_PLAIN || REC_HDR +% sealedLen(n) <= IN_MAX
+  proof by bv
+
+// The two length bytes sealRecord writes into the header encode the payload length exactly
+law sealed_len_header_exact(n: U64): n > MAX_PLAIN ||
+  (((sealedLen(n) >> 8).truncU8().toU64() << 8) | sealedLen(n).truncU8().toU64()) == sealedLen(n)
+  proof by bv
+
+// A sealed record's payload is at least content + type + tag: a tag is always present
+law sealed_len_holds_tag(n: U64): n > MAX_PLAIN || (sealedLen(n) >= TAG_LEN +% 1u64 && sealedLen(n) -% TAG_LEN == n +% 1u64)
+  proof by bv
+
+// openRecord's result packs content length and type losslessly ...
+law open_pack_roundtrip(n: U64, ct: U64): n > MAX_PLAIN || ct > 255u64 ||
+  (openLen(openPack(n, ct)) == n && openType(openPack(n, ct)) == ct)
+  proof by bv
+
+// ... and never collides with an error code (a hostile record cannot forge OPEN_*)
+law open_pack_not_error(n: U64, ct: U64): n > MAX_PLAIN || ct > 255u64 ||
+  (openPack(n, ct) != OPEN_BAD_MAC && openPack(n, ct) != OPEN_EMPTY &&
+   openPack(n, ct) != OPEN_OVERFLOW && openPack(n, ct) != OPEN_SEQ && openPack(n, ct) < 0x401000u64)
+  proof by bv
+
+// Two different openings give different results
+law open_pack_injective(n1: U64, c1: U64, n2: U64, c2: U64): n1 > MAX_PLAIN || n2 > MAX_PLAIN ||
+  c1 > 255u64 || c2 > 255u64 || (n1 == n2 && c1 == c2) || openPack(n1, c1) != openPack(n2, c2)
+  proof by bv
+
+// Every result decodes to a content type that is a byte
+law open_type_is_byte(r: U64): openType(r) <= 255u64
+  proof by bv
+
+// highByte counts at most eight bytes, and one byte fewer per byte shifted out
+law high_byte_bounded(w: U64): highBytePub(w) <= 8u64
+  proof by bv
+law high_byte_shift(w: U64): w == 0u64 || highBytePub(w >> 8) == highBytePub(w) -% 1u64
+  proof by bv
+
+// The padding scan's end lies inside the last non-zero word: its content type byte is in
+// word lastWord - 1, so the content stays within the words scanned
+law inner_end_in_last_word(lastWord: U64, w: U64): w == 0u64 || lastWord == 0u64 || lastWord > 2112u64 ||
+  ((lastWord -% 1u64) *% 8u64 +% highBytePub(w) > (lastWord -% 1u64) *% 8u64 &&
+   (lastWord -% 1u64) *% 8u64 +% highBytePub(w) <= lastWord *% 8u64)
+  proof by bv
+
+// nonZero is a 0/1 flag, 1 exactly for non-zero words
+private fun nonZeroPub(x: U64): U64 = declassify(nonZero(x))
+law non_zero_flag(x: U64): nonZeroPub(x) == (if (x == 0u64) { 0u64 } else { 1u64 })
   proof by bv

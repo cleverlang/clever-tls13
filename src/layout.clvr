@@ -167,11 +167,16 @@ fun moveWithin(b: &mut Bytes, dst: U64, src: U64, n: U64): Bool {
   true
 }
 
+// One step of a comparison without a branch: the bits where a and b differ, added to acc
+inline fun diffStep(acc: U8, a: U8, b: U8): U8 = acc | (a ^ b)
+// ... over secret bytes (Finished MACs, the X25519 all-zero check)
+fun diffStepS(acc: Secret<U8>, a: Secret<U8>, b: Secret<U8>): Secret<U8> = acc | (a ^ b)
+
 // equal bytes (public data)
 fun bytesEq(a: &Bytes, at: U64, b: &Bytes, from: U64, n: U64): Bool {
   if (at > a.len || n > a.len - at || from > b.len || n > b.len - from) { return false }
   var diff = 0u8
-  for (i in 0u64 until n) { diff = diff | (a[at +% i] ^ b[from +% i]) }
+  for (i in 0u64 until n) { diff = diffStep(diff, a[at +% i], b[from +% i]) }
   diff == 0u8
 }
 
@@ -179,3 +184,57 @@ fun bytesEq(a: &Bytes, at: U64, b: &Bytes, from: U64, n: U64): Bool {
 // change after it), or an alert description (below 256)
 const OK: U64 = 1000u64
 const OK_BOUNDARY: U64 = 1001u64
+
+// ---- laws: constant-time comparison and the buffers' layout ----
+
+// The comparison step is symmetric, reflexive, never forgets a difference, is zero
+// exactly when nothing differed, and does not depend on the order bytes are compared in
+law diff_symmetric(acc: U8, a: U8, b: U8): diffStep(acc, a, b) == diffStep(acc, b, a)
+  proof by bv
+law diff_reflexive(acc: U8, a: U8): diffStep(acc, a, a) == acc
+  proof by bv
+law diff_sticky(acc: U8, a: U8, b: U8): (diffStep(acc, a, b) & acc) == acc
+  proof by bv
+law diff_zero_iff_equal(acc: U8, a: U8, b: U8): (diffStep(acc, a, b) == 0u8) == (acc == 0u8 && a == b)
+  proof by bv
+law diff_order_independent(acc: U8, a: U8, b: U8, c: U8, d: U8):
+  diffStep(diffStep(acc, a, b), c, d) == diffStep(diffStep(acc, c, d), a, b)
+  proof by bv
+law diff_two_bytes(a0: U8, b0: U8, a1: U8, b1: U8):
+  (diffStep(diffStep(0u8, a0, b0), a1, b1) == 0u8) == (a0 == b0 && a1 == b1)
+  proof by bv
+
+// The same for the secret step (the Finished MAC check and X25519's all-zero check): only
+// its verdict is ever declassified, and that verdict is exact
+private fun diffStepPub(acc: U8, a: U8, b: U8): U8 = declassify(diffStepS(acc, a, b))
+law diff_secret_symmetric(acc: U8, a: U8, b: U8): diffStepPub(acc, a, b) == diffStepPub(acc, b, a)
+  proof by bv
+law diff_secret_reflexive(acc: U8, a: U8): diffStepPub(acc, a, a) == acc
+  proof by bv
+law diff_secret_zero_iff_equal(acc: U8, a: U8, b: U8): (diffStepPub(acc, a, b) == 0u8) == (acc == 0u8 && a == b)
+  proof by bv
+law diff_secret_matches_public(acc: U8, a: U8, b: U8): diffStepPub(acc, a, b) == diffStep(acc, a, b)
+  proof by bv
+// X25519's all-zero check: OR-ing a byte against 0 is non-zero exactly for a non-zero byte
+law diff_secret_zero_check(acc: U8, a: U8): (diffStepPub(acc, a, 0u8) == 0u8) == (acc == 0u8 && a == 0u8)
+  proof by bv
+
+// The state buffer's regions follow one another without overlap, each as large as what it
+// holds: our key share (up to 1216 bytes) before the certificate, the certificate before
+// the record input, the input (one record of 5 + 2^14 + 256 bytes) before the output
+law state_regions_disjoint(i: U64): (i >= 1216u64 || ST_KS_PUB +% i < ST_CERT) &&
+  (i >= CERT_MAX || ST_CERT +% i < ST_IN) && (i >= 16645u64 || ST_IN +% i < ST_OUT) &&
+  (i >= OUT_MAX || ST_OUT +% i < ST_HS) && (i >= HS_MAX || ST_HS +% i < ST_SIZE)
+  proof by bv
+
+// The key store's slots do not overlap: every secret, key and IV has its own bytes
+law key_slots_disjoint(i: U64): i >= 32u64 ||
+  (KS_SHARED +% 32u64 +% i < KS_HS && KS_HS +% i < KS_MASTER && KS_MASTER +% i < KS_C_HS &&
+   KS_C_HS +% i < KS_S_HS && KS_S_HS +% i < KS_C_AP && KS_C_AP +% i < KS_S_AP && KS_S_AP +% i < KS_SIGN &&
+   KS_SIGN +% i < KS_W_KEY && KS_W_KEY +% i < KS_W_IV && (i >= 12u64 || KS_W_IV +% i < KS_R_KEY) &&
+   KS_R_KEY +% i < KS_R_IV && (i >= 12u64 || KS_R_IV +% i < KS_SIZE))
+  proof by bv
+
+// The work buffer's plaintext area holds one record's inner plaintext before the message area
+law work_regions_disjoint(i: U64): i >= MAX_CIPHER || (WK_PT +% i < WK_MSG && WK_MSG +% i < WK_SCR +% SCR_MAX)
+  proof by bv
