@@ -214,3 +214,7 @@ Against OpenSSL 4.1.0 (Homebrew) and rustls 0.23.46 with aws-lc-rs 1.19.0 (`--re
   0.844).
 
 `bench/run.sh` reproduces the run under the host lock; `bench/report.py` makes the tables.
+
+## License
+
+clever-tls13 is licensed under the [Apache License 2.0 with LLVM Exceptions](LICENSE) (`Apache-2.0 WITH LLVM-exception`), like the rest of CleverLang. It covers every version of this repository, including commits made before the license file was added. See [NOTICE](NOTICE).
