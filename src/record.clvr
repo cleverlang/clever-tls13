@@ -2,7 +2,8 @@ package tls13
 
 
 
-// The record layer (RFC 8446 §5) for TLS_CHACHA20_POLY1305_SHA256: plaintext records
+// The record layer (RFC 8446 §5) for TLS_AES_128_GCM_SHA256 (gcm.clvr) and
+// TLS_CHACHA20_POLY1305_SHA256 (aead.clvr), as negotiated (ST_SUITE): plaintext records
 // before keys are in place, protected records after. A protected record is
 //
 //   opaque_type (23) || legacy_record_version (03 03) || length (2) || AEAD(inner)
@@ -56,7 +57,10 @@ fun recordNonce(nonce: &mut Array<U8, 12>, iv: &Array<Secret<U8>, 12>, seq: U64)
 
 // key = HKDF-Expand-Label(secret, "key", "", 32), iv = HKDF-Expand-Label(secret, "iv", "",
 // 12) (§7.3) for the traffic secret at ks[sec], into ks[key] and ks[iv]
-fun installKeys(ks: &mut Array<Secret<U8>, 3072>, sec: U64, key: U64, iv: U64): Bool {
+// true when the negotiated suite is TLS_AES_128_GCM_SHA256 (16-byte keys), else ChaCha20-Poly1305
+fun suiteAes(st: &Bytes): Bool = stGet(st, ST_SUITE) == 0x1301u64
+
+fun installKeys(ks: &mut Array<Secret<U8>, 3072>, sec: U64, key: U64, iv: U64, aes: Bool): Bool {
   if (sec > 3040u64 || key > 3040u64 || iv > 3060u64) { return false }
   var s: Array<Secret<U8>, 32> = [0; 32]
   s.copyFrom(ks.sub(sec, 32u64))
@@ -64,7 +68,13 @@ fun installKeys(ks: &mut Array<Secret<U8>, 3072>, sec: U64, key: U64, iv: U64): 
   var v: Array<Secret<U8>, 12> = [0; 12]
   val empty: Array<U8, 0> = []
   val hk = hmacKey(s)
-  if (!expandLabelWith(k, hk, L_KEY, empty)) { return false }
+  if (aes) {
+    var k16: Array<Secret<U8>, 16> = [0; 16]
+    if (!expandLabelWith(k16, hk, L_KEY, empty)) { return false }
+    k.sub(0u64, 16u64).copyFrom(k16)
+  } else {
+    if (!expandLabelWith(k, hk, L_KEY, empty)) { return false }
+  }
   if (!expandLabelWith(v, hk, L_IV, empty)) { return false }
   ks.sub(key, 32u64).copyFrom(k)
   ks.sub(iv, 12u64).copyFrom(v)
@@ -73,7 +83,7 @@ fun installKeys(ks: &mut Array<Secret<U8>, 3072>, sec: U64, key: U64, iv: U64): 
 
 // KeyUpdate (§4.6.3, §7.2): secret' = HKDF-Expand-Label(secret, "traffic upd", "", 32),
 // then its key and IV
-fun updateSecret(ks: &mut Array<Secret<U8>, 3072>, sec: U64, key: U64, iv: U64): Bool {
+fun updateSecret(ks: &mut Array<Secret<U8>, 3072>, sec: U64, key: U64, iv: U64, aes: Bool): Bool {
   if (sec > 3040u64) { return false }
   var s: Array<Secret<U8>, 32> = [0; 32]
   s.copyFrom(ks.sub(sec, 32u64))
@@ -81,7 +91,7 @@ fun updateSecret(ks: &mut Array<Secret<U8>, 3072>, sec: U64, key: U64, iv: U64):
   val empty: Array<U8, 0> = []
   if (!expandLabel(n, s, L_TRAFFIC_UPD, empty)) { return false }
   ks.sub(sec, 32u64).copyFrom(n)
-  installKeys(ks, sec, key, iv)
+  installKeys(ks, sec, key, iv, aes)
 }
 
 // 1 when x is not 0, else 0 (the top bit of x | -x); arithmetic only
@@ -153,8 +163,12 @@ fun sealRecord(st: &mut Bytes, wk: &mut Bytes, ks: &Array<Secret<U8>, 3072>, at:
   if (co > st.len || n +% 1u64 > st.len - co) { return false }
   val saved = rd8(wk, at +% n)
   wr8(wk, at +% n, ct)
-  aeadSeal(st.sub(co, n +% 1u64), tag, ks.sub(KS_W_KEY, 32u64), nonce, hdr,
-    wk.sub(at, n +% 1u64))
+  if (suiteAes(st)) {
+    gcmSeal(st.sub(co, n +% 1u64), tag, ks.sub(KS_W_KEY, 16u64), nonce, hdr, wk.sub(at, n +% 1u64))
+  } else {
+    aeadSeal(st.sub(co, n +% 1u64), tag, ks.sub(KS_W_KEY, 32u64), nonce, hdr,
+      wk.sub(at, n +% 1u64))
+  }
   wr8(wk, at +% n, saved)
   for (j in 0u64 until 5u64) { wr8(st, o +% j, hdr[j].toU64()) }
   for (j in 0u64 until 16u64) { wr8(st, o +% REC_HDR +% n +% 1u64 +% j, tag[j].toU64()) }
@@ -185,10 +199,12 @@ fun openRecord(st: &mut Bytes, wk: &mut Bytes, ks: &Array<Secret<U8>, 3072>, len
   for (j in 0u64 until 16u64) { tag[j] = rd8(st, ST_IN +% REC_HDR +% m +% j).truncU8() }
   var nonce: Array<U8, 12> = [0; 12]
   recordNonce(nonce, ks.sub(KS_R_IV, 12u64), seq)
-  if (!aeadOpen(wk.sub(WK_PT, m), tag, ks.sub(KS_R_KEY, 32u64), nonce, hdr,
-      st.sub(ST_IN +% REC_HDR, m))) {
-    return OPEN_BAD_MAC
+  val authentic = if (suiteAes(st)) {
+    gcmOpen(wk.sub(WK_PT, m), tag, ks.sub(KS_R_KEY, 16u64), nonce, hdr, st.sub(ST_IN +% REC_HDR, m))
+  } else {
+    aeadOpen(wk.sub(WK_PT, m), tag, ks.sub(KS_R_KEY, 32u64), nonce, hdr, st.sub(ST_IN +% REC_HDR, m))
   }
+  if (!authentic) { return OPEN_BAD_MAC }
   stSet(st, ST_RSEQ, seq +% 1u64)
   val end = innerEnd(wk.sub(WK_PT, m))
   if (end == 0u64) { return OPEN_EMPTY }

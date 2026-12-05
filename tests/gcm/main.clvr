@@ -1,0 +1,57 @@
+package gcmtest
+
+// gcmtest KEY IV AAD PT (hex; "-" for empty): prints CT TAG (hex), after checking that
+// gcmOpen gives PT back and refuses a changed tag and a changed ciphertext byte
+import tls13.{gcmSeal, gcmOpen}
+
+fun hv(c: U8): U8 = if (c >= 97u8) { c - 87u8 } else if (c >= 65u8) { c - 55u8 } else { c - 48u8 }
+
+fun unhex(a: &Bytes): Bytes {
+  var o = Bytes()
+  if (a.len == 1u64) { return o }
+  var i = 0u64
+  while (i + 1u64 < a.len) decreases (a.len - i) {
+    o.push(hv(a[i]) * 16u8 + hv(a[i + 1u64]))
+    i = i + 2u64
+  }
+  o
+}
+
+fun hexOf(b: &Bytes, o: &mut Buf<U8>) {
+  val d = b"0123456789abcdef"
+  for (i in 0u64 until b.len) { o.push(d[(b[i] >> 4).toU64()]); o.push(d[(b[i] & 15u8).toU64()]) }
+}
+
+fun main(io: Io): U8 {
+  val (out, err, inp, fs, clock, rng, net, args) = io
+  val k = unhex(args.bytes(0u64))
+  val v = unhex(args.bytes(1u64))
+  val aad = unhex(args.bytes(2u64))
+  val pt = unhex(args.bytes(3u64))
+  var key: Array<Secret<U8>, 16> = [0u8; 16]
+  for (i in 0u64 until 16u64) { key[i] = k[i] }
+  var iv: Array<U8, 12> = [0; 12]
+  for (i in 0u64 until 12u64) { iv[i] = v[i] }
+  var ct = Bytes.zeros(pt.len)
+  var tag: Array<U8, 16> = [0; 16]
+  gcmSeal(ct, tag, key, iv, aad, pt)
+  var back = Bytes.zeros(pt.len)
+  if (!gcmOpen(back, tag, key, iv, aad, ct)) { out.println(b"OPENFAIL"); return 1u8 }
+  for (i in 0u64 until pt.len) { if (back[i] != pt[i]) { out.println(b"ROUNDTRIP"); return 1u8 } }
+  var bad = tag
+  bad[3] = bad[3] ^ 1u8
+  if (gcmOpen(back, bad, key, iv, aad, ct)) { out.println(b"BADTAG-ACCEPTED"); return 1u8 }
+  if (ct.len > 0u64) {
+    var ct2 = ct.sub(0u64, ct.len).toBuf()
+    ct2[ct2.len - 1u64] = ct2[ct2.len - 1u64] ^ 0x80u8
+    if (gcmOpen(back, tag, key, iv, aad, ct2)) { out.println(b"BADCT-ACCEPTED"); return 1u8 }
+  }
+  var o = Bytes()
+  hexOf(ct, o)
+  o.push(32u8)
+  var t = Bytes()
+  for (i in 0u64 until 16u64) { t.push(tag[i]) }
+  hexOf(t, o)
+  out.println(o)
+  0u8
+}

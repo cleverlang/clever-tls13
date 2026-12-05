@@ -10,6 +10,9 @@ aead.clvr rot8lane 1
 api.clvr tls13_client_new 2
 api.clvr tls13_server_new 2
 edbase.clvr x25519Base 1
+gcm.clvr gChunk 8
+gcm.clvr gcmSeal 1
+gcm.clvr gcmOpen 1
 handshake.clvr finishedOk 1
 handshake.clvr putFinished 1
 kex.clvr x25519Shared 1

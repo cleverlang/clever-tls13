@@ -1,0 +1,394 @@
+package crypto
+
+// BLAKE2b (RFC 7693): the hash function, unkeyed or keyed (a MAC), with a digest of 1 to
+// 64 bytes.
+//
+//   blake2b(msg, n)                 the n-byte digest of msg, a new Bytes
+//   blake2bKeyed(key, msg, n)       the same with a key of up to 64 bytes
+//   blake2bInto(out, key, msg, n)   appends the digest to a growable buffer
+//   blake2b512(out, msg)            the 64-byte unkeyed digest into an array (no heap)
+//   selftest()                      RFC 7693 Appendix E: the 32-byte hash of 48 digests
+//
+// The digests are built in growable buffers (SPEC-v3 §2): `blake2bInto` pushes onto a
+// `&mut Buf<U8>`, so `selftest` collects all 48 digests (1,968 bytes, several growths)
+// in one `Bytes` and hashes it, which is the RFC's "hash of hashes".
+//
+// Traps: `precondition failed` when the digest length is not in 1..64 or the key is
+// longer than 64 bytes; `out of memory` past the heap limit. Messages are below 2^64
+// bytes, so the 128-bit byte counter's high word only matters for a key block plus a
+// message of nearly 2^64 bytes; it is kept anyway, as the RFC does.
+//
+// Expected values: RFC 7693 Appendix A ("abc") and Appendix E (the self-test value), and
+// Python's hashlib (tests/models/crypto/blake2b_ref.py).
+
+// The initialization vector (RFC 7693 §2.6), the same words as SHA-512's.
+private const IV: Array<U64, 8> = [
+  0x6a09e667f3bcc908, 0xbb67ae8584caa73b, 0x3c6ef372fe94f82b, 0xa54ff53a5f1d36f1,
+  0x510e527fade682d1, 0x9b05688c2b3e6c1f, 0x1f83d9abfb41bd6b, 0x5be0cd19137e2179
+]
+
+// The message schedule SIGMA (RFC 7693 §2.7): rows 10 and 11 repeat rows 0 and 1.
+const SIGMA: Array<U8, 192> = [
+  0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+  14, 10, 4, 8, 9, 15, 13, 6, 1, 12, 0, 2, 11, 7, 5, 3,
+  11, 8, 12, 0, 5, 2, 15, 13, 10, 14, 3, 6, 7, 1, 9, 4,
+  7, 9, 3, 1, 13, 12, 11, 14, 2, 6, 5, 10, 4, 0, 15, 8,
+  9, 0, 5, 7, 2, 4, 10, 15, 14, 1, 11, 12, 6, 8, 3, 13,
+  2, 12, 6, 10, 0, 11, 8, 3, 4, 13, 7, 5, 15, 14, 1, 9,
+  12, 5, 1, 15, 14, 13, 4, 10, 0, 7, 6, 3, 9, 2, 8, 11,
+  13, 11, 7, 14, 12, 1, 3, 9, 5, 0, 15, 4, 8, 6, 2, 10,
+  6, 15, 14, 9, 11, 3, 0, 8, 12, 2, 13, 7, 1, 4, 10, 5,
+  10, 2, 8, 4, 7, 6, 1, 5, 15, 11, 9, 14, 3, 12, 13, 0,
+  0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+  14, 10, 4, 8, 9, 15, 13, 6, 1, 12, 0, 2, 11, 7, 5, 3
+]
+
+// The mixing function G (RFC 7693 §3.1) on words a, b, c, d of the work vector.
+inline fun mix(v: &mut Array<Secret<U64>, 16>, a: U64, b: U64, c: U64, d: U64,
+  x: Secret<U64>, y: Secret<U64>) {
+  v[a] = v[a] +% v[b] +% x
+  v[d] = rotr(v[d] ^ v[a], 32)
+  v[c] = v[c] +% v[d]
+  v[b] = rotr(v[b] ^ v[c], 24)
+  v[a] = v[a] +% v[b] +% y
+  v[d] = rotr(v[d] ^ v[a], 16)
+  v[c] = v[c] +% v[d]
+  v[b] = rotr(v[b] ^ v[c], 63)
+}
+
+// The compression function F (RFC 7693 §3.2): one 128-byte block, the byte counter
+// (tLo, tHi) and the final-block flag.
+private fun compress(h: &mut Array<Secret<U64>, 8>, blk: &Array<Secret<U8>, 128>, tLo: U64,
+  tHi: U64, last: Bool) {
+  var m: Array<Secret<U64>, 16> = [0; 16]
+  for (i in 0u64 until 16) { m[i] = blk.loadLe64(8 * i) }
+  var v: Array<Secret<U64>, 16> = [0; 16]
+  for (i in 0u64 until 8) {
+    v[i] = h[i]
+    v[i + 8] = IV[i]
+  }
+  v[12] = v[12] ^ tLo
+  v[13] = v[13] ^ tHi
+  if (last) { v[14] = ~v[14] }
+  for (r in 0u64 until 12) {
+    val s = 16 * r
+    mix(v, 0, 4, 8, 12, m[SIGMA[s]], m[SIGMA[s + 1]])
+    mix(v, 1, 5, 9, 13, m[SIGMA[s + 2]], m[SIGMA[s + 3]])
+    mix(v, 2, 6, 10, 14, m[SIGMA[s + 4]], m[SIGMA[s + 5]])
+    mix(v, 3, 7, 11, 15, m[SIGMA[s + 6]], m[SIGMA[s + 7]])
+    mix(v, 0, 5, 10, 15, m[SIGMA[s + 8]], m[SIGMA[s + 9]])
+    mix(v, 1, 6, 11, 12, m[SIGMA[s + 10]], m[SIGMA[s + 11]])
+    mix(v, 2, 7, 8, 13, m[SIGMA[s + 12]], m[SIGMA[s + 13]])
+    mix(v, 3, 4, 9, 14, m[SIGMA[s + 14]], m[SIGMA[s + 15]])
+  }
+  for (i in 0u64 until 8) { h[i] = h[i] ^ v[i] ^ v[i + 8] }
+}
+
+// The chaining value after the whole input (RFC 7693 §3.3): the parameter block, the key
+// block if there is a key, every full block but the last, then the last block, padded with
+// zeros and flagged final. An empty message without a key is one empty final block.
+private fun hashWordsWithPersonal(
+  h: &mut Array<Secret<U64>, 8>, key: &Bytes, msg: &Bytes, outLen: U64, personalLo: U64,
+  personalHi: U64
+)
+  requires outLen >= 1u64 && outLen <= 64u64 && key.len <= 64u64
+{
+  for (i in 0u64 until 8) { h[i] = IV[i] }
+  h[0] = h[0] ^ 0x01010000u64 ^ (key.len << 8) ^ outLen
+  // The 16 personalization bytes occupy words six and seven of the RFC parameter block.
+  h[6] = h[6] ^ personalLo
+  h[7] = h[7] ^ personalHi
+  var tLo = 0u64
+  var tHi = 0u64
+  val n = msg.len
+  if (key.len > 0u64) {
+    var kb: Array<Secret<U8>, 128> = [0u8; 128]
+    kb.sub(0u64, key.len).copyFrom(key)
+    tLo = 128u64
+    compress(h, kb, tLo, tHi, n == 0u64)
+  }
+  // the blocks before the last one
+  val nb = if (n == 0u64) { 0u64 } else { (n - 1u64) / 128u64 }
+  for (b in 0u64 until nb) {
+    tLo = tLo +% 128u64
+    if (tLo < 128u64) { tHi = tHi + 1u64 }
+    compress(h, msg.sub(128u64 * b, 128u64), tLo, tHi, false)
+  }
+  if (n > 0u64 || key.len == 0u64) {
+    val off = 128u64 * nb
+    val rem = n - off
+    var last: Array<Secret<U8>, 128> = [0u8; 128]
+    last.sub(0u64, rem).copyFrom(msg.sub(off, rem))
+    tLo = tLo +% rem
+    if (tLo < rem) { tHi = tHi + 1u64 }
+    compress(h, last, tLo, tHi, true)
+  }
+}
+
+fun hashWords(h: &mut Array<Secret<U64>, 8>, key: &Bytes, msg: &Bytes, outLen: U64)
+  requires outLen >= 1u64 && outLen <= 64u64 && key.len <= 64u64
+{
+  hashWordsWithPersonal(h, key, msg, outLen, 0u64, 0u64)
+}
+
+export fun blake2bPersonal256(msg: &Bytes, personal: &Bytes): Bytes
+  requires personal.len == 16u64
+{
+  val noKey = Bytes()
+  var h: Array<Secret<U64>, 8> = [0; 8]
+  hashWordsWithPersonal(h, noKey, msg, 32u64, personal.loadLe64(0u64), personal.loadLe64(8u64))
+  var out = Bytes.withCapacity(32u64)
+  for (i in 0u64 until 4u64) { out.pushLe64(declassify(h[i])) }
+  out
+}
+
+export fun blake2bPersonal512(msg: &Bytes, personal: &Bytes): Bytes
+  requires personal.len == 16u64
+{
+  val noKey = Bytes()
+  var h: Array<Secret<U64>, 8> = [0; 8]
+  hashWordsWithPersonal(h, noKey, msg, 64u64, personal.loadLe64(0u64), personal.loadLe64(8u64))
+  var out = Bytes.withCapacity(64u64)
+  for (i in 0u64 until 8u64) { out.pushLe64(declassify(h[i])) }
+  out
+}
+
+// A checkpoint contains only nonfinal blocks of an append-only message.
+fun blake2bPersonal512Initial(personal: &Bytes): Array<Secret<U64>, 8>
+  requires personal.len == 16u64
+{
+  var h: Array<Secret<U64>, 8> = [IV[0], IV[1], IV[2], IV[3], IV[4], IV[5], IV[6], IV[7]]
+  h[0] = h[0] ^ 0x01010040u64
+  h[6] = h[6] ^ personal.loadLe64(0u64)
+  h[7] = h[7] ^ personal.loadLe64(8u64)
+  h
+}
+
+law blake2b_checkpoint_block_span(done: U64, length: U64):
+  done > length || length - done <= 128u64 ||
+  (done + 128u64 > done && done + 128u64 < length)
+  proof by bv
+
+// The caller retains the earlier bytes and may only grow msg between calls.
+// A full last block still needs the final flag until another byte is appended.
+fun blake2bPersonal512Checkpoint(
+  h: &mut Array<Secret<U64>, 8>, done: &mut U64, msg: &Bytes
+): Array<Secret<U64>, 8>
+  requires done <= msg.len && done % 128u64 == 0u64 &&
+  (done == 0u64 || done < msg.len)
+{
+  while (msg.len - done > 128u64) decreases (msg.len - done) {
+    compress(h, msg.sub(done, 128u64), done + 128u64, 0u64, false)
+    done = done + 128u64
+  }
+  val rest = msg.len - done
+  var last: Array<Secret<U8>, 128> = [0u8; 128]
+  last.sub(0u64, rest).copyFrom(msg.sub(done, rest))
+  var digest: Array<Secret<U64>, 8> = [h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7]]
+  compress(digest, last, msg.len, 0u64, true)
+  digest
+}
+
+// BLAKE2b-400 for a batch of 144-byte messages sharing their first 128 bytes.
+// The caller can reuse the returned state with any number of 16-byte suffixes.
+export fun blake2b400Prefix128(
+  prefix: &Array<U8, 128>, personal: &Array<U8, 16>
+): Array<Secret<U64>, 8> {
+  var h: Array<Secret<U64>, 8> = [IV[0], IV[1], IV[2], IV[3], IV[4], IV[5], IV[6], IV[7]]
+  h[0u64] = h[0u64] ^ 0x01010032u64
+  h[6u64] = h[6u64] ^ personal.loadLe64(0u64)
+  h[7u64] = h[7u64] ^ personal.loadLe64(8u64)
+  compress(h, prefix, 128u64, 0u64, false)
+  h
+}
+
+export fun blake2b400Suffix16(
+  out: &mut Array<Secret<U8>, 50>, prefixState: &Array<Secret<U64>, 8>,
+  suffix: &Array<Secret<U8>, 16>
+) {
+  var last: Array<Secret<U8>, 128> = [0u8; 128]
+  last.sub(0u64, 16u64).copyFrom(suffix)
+  var h: Array<Secret<U64>, 8> = [0u64; 8]
+  for (i in 0u64 until 8u64) { h[i] = prefixState[i] }
+  compress(h, last, 144u64, 0u64, true)
+  for (i in 0u64 until 6u64) { out.storeLe64(8u64 * i, h[i]) }
+  out[48u64] = h[6u64].truncU8()
+  out[49u64] = (h[6u64] >> 8).truncU8()
+}
+
+private inline fun mix4(
+  a: Vec<U64, 4>, b: Vec<U64, 4>, c: Vec<U64, 4>, d: Vec<U64, 4>,
+  x: Vec<U64, 4>, y: Vec<U64, 4>
+): (Vec<U64, 4>, Vec<U64, 4>, Vec<U64, 4>, Vec<U64, 4>) {
+  val a1 = a +% b +% x
+  val d1 = rotr(d ^ a1, 32)
+  val c1 = c +% d1
+  val b1 = rotr(b ^ c1, 24)
+  val a2 = a1 +% b1 +% y
+  val d2 = rotr(d1 ^ a2, 16)
+  val c2 = c1 +% d2
+  val b2 = rotr(b1 ^ c2, 63)
+  (a2, b2, c2, d2)
+}
+
+// Four finalizations with the same 12-byte suffix prefix and independent final U32 words.
+export fun blake2b400SuffixGroups4(
+  out: &mut Array<U8, 200>, prefixState: &Array<U64, 8>, suffix: &Array<U8, 12>,
+  groups: &Array<U32, 4>
+) {
+  var m: Array<Vec<U64, 4>, 16> = [Vec<U64, 4>.splat(0); 16]
+  m[0u64] = Vec<U64, 4>.splat(suffix.loadLe64(0u64))
+  val g = Vec<U64, 4>(groups[0u64].toU64(), groups[1u64].toU64(),
+    groups[2u64].toU64(), groups[3u64].toU64())
+  m[1u64] = Vec<U64, 4>.splat(suffix.loadLe32(8u64).toU64()) | (g << 32)
+  var v: Array<Vec<U64, 4>, 16> = [Vec<U64, 4>.splat(0); 16]
+  for (i in 0u64 until 8u64) {
+    v[i] = Vec<U64, 4>.splat(prefixState[i])
+    v[i + 8u64] = Vec<U64, 4>.splat(IV[i])
+  }
+  v[12u64] = v[12u64] ^ Vec<U64, 4>.splat(144u64)
+  v[14u64] = ~v[14u64]
+  for (r in 0u64 until 12u64) {
+    val s = 16u64 * r
+    val (a04, b04, c04, d04) =
+      mix4(v[0u64], v[4u64], v[8u64], v[12u64], m[SIGMA[s]], m[SIGMA[s + 1]])
+    v[0u64] = a04
+    v[4u64] = b04
+    v[8u64] = c04
+    v[12u64] = d04
+    val (a15, b15, c15, d15) =
+      mix4(v[1u64], v[5u64], v[9u64], v[13u64], m[SIGMA[s + 2]], m[SIGMA[s + 3]])
+    v[1u64] = a15
+    v[5u64] = b15
+    v[9u64] = c15
+    v[13u64] = d15
+    val (a26, b26, c26, d26) =
+      mix4(v[2u64], v[6u64], v[10u64], v[14u64], m[SIGMA[s + 4]], m[SIGMA[s + 5]])
+    v[2u64] = a26
+    v[6u64] = b26
+    v[10u64] = c26
+    v[14u64] = d26
+    val (a37, b37, c37, d37) =
+      mix4(v[3u64], v[7u64], v[11u64], v[15u64], m[SIGMA[s + 6]], m[SIGMA[s + 7]])
+    v[3u64] = a37
+    v[7u64] = b37
+    v[11u64] = c37
+    v[15u64] = d37
+    val (a05, b05, c05, d05) =
+      mix4(v[0u64], v[5u64], v[10u64], v[15u64], m[SIGMA[s + 8]], m[SIGMA[s + 9]])
+    v[0u64] = a05
+    v[5u64] = b05
+    v[10u64] = c05
+    v[15u64] = d05
+    val (a16, b16, c16, d16) =
+      mix4(v[1u64], v[6u64], v[11u64], v[12u64], m[SIGMA[s + 10]], m[SIGMA[s + 11]])
+    v[1u64] = a16
+    v[6u64] = b16
+    v[11u64] = c16
+    v[12u64] = d16
+    val (a27, b27, c27, d27) =
+      mix4(v[2u64], v[7u64], v[8u64], v[13u64], m[SIGMA[s + 12]], m[SIGMA[s + 13]])
+    v[2u64] = a27
+    v[7u64] = b27
+    v[8u64] = c27
+    v[13u64] = d27
+    val (a34, b34, c34, d34) =
+      mix4(v[3u64], v[4u64], v[9u64], v[14u64], m[SIGMA[s + 14]], m[SIGMA[s + 15]])
+    v[3u64] = a34
+    v[4u64] = b34
+    v[9u64] = c34
+    v[14u64] = d34
+  }
+  for (i in 0u64 until 6u64) {
+    val word = Vec<U64, 4>.splat(prefixState[i]) ^ v[i] ^ v[i + 8u64]
+    val offset = i * 8u64
+    out.storeLe64(offset, word.lane(0))
+    out.storeLe64(offset + 50u64, word.lane(1))
+    out.storeLe64(offset + 100u64, word.lane(2))
+    out.storeLe64(offset + 150u64, word.lane(3))
+  }
+  val last = Vec<U64, 4>.splat(prefixState[6u64]) ^ v[6u64] ^ v[14u64]
+  out.storeLe16(48u64, last.lane(0).truncU16())
+  out.storeLe16(98u64, last.lane(1).truncU16())
+  out.storeLe16(148u64, last.lane(2).truncU16())
+  out.storeLe16(198u64, last.lane(3).truncU16())
+}
+
+// Append the `outLen`-byte digest of `msg` under `key` (empty: unkeyed) to `out`.
+fun blake2bInto(out: &mut Buf<U8>, key: &Bytes, msg: &Bytes, outLen: U64) {
+  var h: Array<Secret<U64>, 8> = [0; 8]
+  hashWords(h, key, msg, outLen)
+  // whole words, then the bytes of a partial last word
+  val words = outLen >> 3
+  for (i in 0u64 until words) { out.pushLe64(declassify(h[i])) }
+  for (i in 8u64 * words until outLen) {
+    out.push(declassify((h[i >> 3] >> ((i & 7u64) << 3)).truncU8()))
+  }
+}
+
+export fun blake2b(msg: &Bytes, outLen: U64): Bytes {
+  val noKey = Bytes()
+  var out = Bytes.withCapacity(outLen)
+  blake2bInto(out, noKey, msg, outLen)
+  out
+}
+
+export fun blake2bKeyed(key: &Bytes, msg: &Bytes, outLen: U64): Bytes {
+  var out = Bytes.withCapacity(outLen)
+  blake2bInto(out, key, msg, outLen)
+  out
+}
+
+// An owned message in, its digest out: both cross the host interface as heap values
+// (SPEC-v3 §2.4).
+export fun blake2bOwned(msg: Bytes, outLen: U64): Bytes = blake2b(msg, outLen)
+
+// The 64-byte unkeyed digest into the caller's array: no heap allocation at all.
+export fun blake2b512(out: &mut Array<Secret<U8>, 64>, msg: &Bytes) {
+  val noKey = Bytes()
+  var h: Array<Secret<U64>, 8> = [0; 8]
+  hashWords(h, noKey, msg, 64u64)
+  for (i in 0u64 until 8) { out.storeLe64(8 * i, h[i]) }
+}
+
+// RFC 7693 Appendix E: a Fibonacci byte sequence.
+fun selftestSeq(len: U64, seed: U32): Bytes {
+  var out = Bytes.withCapacity(len)
+  var a = 0xDEAD4BADu32 *% seed
+  var b = 1u32
+  for (i in 0u64 until len) {
+    val t = a +% b
+    a = b
+    b = t
+    out.push((t >> 24).truncU8())
+  }
+  out
+}
+
+// RFC 7693 Appendix E: the 32-byte digest of the digests of every message length in
+// {0, 3, 128, 129, 255, 1024} for every digest length in {20, 32, 48, 64}, unkeyed and
+// keyed; the RFC's value is c23a7800...7bccd475.
+export fun selftest(): Bytes {
+  val mdLens: Array<U64, 4> = [20, 32, 48, 64]
+  val inLens: Array<U64, 6> = [0, 3, 128, 129, 255, 1024]
+  val noKey = Bytes()
+  var acc = Bytes()
+  for (i in 0u64 until 4) {
+    val outLen = mdLens[i]
+    for (j in 0u64 until 6) {
+      val inLen = inLens[j]
+      val msg = selftestSeq(inLen, inLen.truncU32())
+      blake2bInto(acc, noKey, msg, outLen)
+      val key = selftestSeq(outLen, outLen.truncU32())
+      blake2bInto(acc, key, msg, outLen)
+    }
+  }
+  blake2b(acc, 32u64)
+}
+
+// The digest of `n` bytes of the RFC's sequence (seed `n`): long messages without a long
+// argument list.
+export fun blake2bSeq(n: U64, outLen: U64): Bytes {
+  val msg = selftestSeq(n, n.truncU32())
+  blake2b(msg, outLen)
+}

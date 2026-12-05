@@ -35,6 +35,7 @@ const EXT_KEY_SHARE: U64 = 51u64
 const SIG_ED25519: U64 = 0x0807u64
 const SIG_ECDSA_P256: U64 = 0x0403u64
 const CS_CHACHA20_POLY1305: U64 = 0x1303u64
+const CS_AES_128_GCM: U64 = 0x1301u64
 const TLS13: U64 = 0x0304u64
 
 // the handshake phases (ST_PHASE)
@@ -161,7 +162,9 @@ fun buildClientHello(st: &Bytes, wk: &mut Bytes): U64 {
   p = putSt(wk, p, st, ST_CRANDOM, 32u64)
   p = put8(wk, p, 32u64)
   p = putSt(wk, p, st, ST_SID, 32u64)
-  p = put16(wk, p, 2u64)
+  // AES-128-GCM first (hardware AES and carry-less multiply), then ChaCha20-Poly1305
+  p = put16(wk, p, 4u64)
+  p = put16(wk, p, CS_AES_128_GCM)
   p = put16(wk, p, CS_CHACHA20_POLY1305)
   p = put8(wk, p, 1u64)
   p = put8(wk, p, 0u64)
@@ -302,7 +305,11 @@ private fun clientServerHello(st: &mut Bytes, wk: &mut Bytes, ks: &mut Array<Sec
     val sentinel = bytesEq(st, r, DOWNGRADE, 0u64, 7u64) && rd8(st, r +% 7u64) <= 1u64
     return if (sentinel) { A_ILLEGAL_PARAMETER } else { A_PROTOCOL_VERSION }
   }
-  if (!sidOk || cipher != CS_CHACHA20_POLY1305 || comp != 0u64) { return A_ILLEGAL_PARAMETER }
+  if (!sidOk || (cipher != CS_CHACHA20_POLY1305 && cipher != CS_AES_128_GCM) || comp != 0u64) { return A_ILLEGAL_PARAMETER }
+  // after a HelloRetryRequest the ServerHello keeps its cipher suite (§4.1.4)
+  val prior = stGet(st, ST_SUITE)
+  if (prior != 0u64 && prior != cipher) { return A_ILLEGAL_PARAMETER }
+  stSet(st, ST_SUITE, cipher)
   val phase = stGet(st, ST_PHASE)
   if (hrr) {
     if (phase != P_C_WAIT_SH) { return A_UNEXPECTED_MESSAGE }
@@ -338,11 +345,11 @@ private fun clientServerHello(st: &mut Bytes, wk: &mut Bytes, ks: &mut Array<Sec
   if (r != OK) { return r }
   stSet(st, ST_GROUP, group)
   if (!keyHandshake(st, ks)) { return A_INTERNAL_ERROR }
-  if (!installKeys(ks, KS_S_HS, KS_R_KEY, KS_R_IV)) { return A_INTERNAL_ERROR }
+  if (!installKeys(ks, KS_S_HS, KS_R_KEY, KS_R_IV, suiteAes(st))) { return A_INTERNAL_ERROR }
   stSet(st, ST_REPOCH, EPOCH_HS)
   stSet(st, ST_RSEQ, 0u64)
   if (!sendCcs(st, wk, ks)) { return A_INTERNAL_ERROR }
-  if (!installKeys(ks, KS_C_HS, KS_W_KEY, KS_W_IV)) { return A_INTERNAL_ERROR }
+  if (!installKeys(ks, KS_C_HS, KS_W_KEY, KS_W_IV, suiteAes(st))) { return A_INTERNAL_ERROR }
   stSet(st, ST_WEPOCH, EPOCH_HS)
   stSet(st, ST_WSEQ, 0u64)
   stSet(st, ST_PHASE, P_C_WAIT_EE)
@@ -561,10 +568,10 @@ private fun clientFinished(st: &mut Bytes, wk: &mut Bytes, ks: &mut Array<Secret
   p = putFinished(st, wk, ks, KS_C_HS, p)
   thAddWk(st, wk, f, p -% f)
   if (!sendFlight(st, wk, ks, p -% WK_MSG)) { return A_INTERNAL_ERROR }
-  if (!installKeys(ks, KS_S_AP, KS_R_KEY, KS_R_IV)) { return A_INTERNAL_ERROR }
+  if (!installKeys(ks, KS_S_AP, KS_R_KEY, KS_R_IV, suiteAes(st))) { return A_INTERNAL_ERROR }
   stSet(st, ST_REPOCH, EPOCH_AP)
   stSet(st, ST_RSEQ, 0u64)
-  if (!installKeys(ks, KS_C_AP, KS_W_KEY, KS_W_IV)) { return A_INTERNAL_ERROR }
+  if (!installKeys(ks, KS_C_AP, KS_W_KEY, KS_W_IV, suiteAes(st))) { return A_INTERNAL_ERROR }
   stSet(st, ST_WEPOCH, EPOCH_AP)
   stSet(st, ST_WSEQ, 0u64)
   setFlag(st, F_HS_DONE)
@@ -769,10 +776,10 @@ private fun serverFlight(st: &mut Bytes, wk: &mut Bytes, ks: &mut Array<Secret<U
   if (!sendFlight(st, wk, ks, shn)) { return A_INTERNAL_ERROR }
   if (!sendCcs(st, wk, ks)) { return A_INTERNAL_ERROR }
   if (!keyHandshake(st, ks)) { return A_INTERNAL_ERROR }
-  if (!installKeys(ks, KS_S_HS, KS_W_KEY, KS_W_IV)) { return A_INTERNAL_ERROR }
+  if (!installKeys(ks, KS_S_HS, KS_W_KEY, KS_W_IV, suiteAes(st))) { return A_INTERNAL_ERROR }
   stSet(st, ST_WEPOCH, EPOCH_HS)
   stSet(st, ST_WSEQ, 0u64)
-  if (!installKeys(ks, KS_C_HS, KS_R_KEY, KS_R_IV)) { return A_INTERNAL_ERROR }
+  if (!installKeys(ks, KS_C_HS, KS_R_KEY, KS_R_IV, suiteAes(st))) { return A_INTERNAL_ERROR }
   stSet(st, ST_REPOCH, EPOCH_HS)
   stSet(st, ST_RSEQ, 0u64)
   // EncryptedExtensions: none
@@ -813,7 +820,7 @@ private fun serverFlight(st: &mut Bytes, wk: &mut Bytes, ks: &mut Array<Secret<U
   thAddWk(st, wk, f, p -% f)
   if (!sendFlight(st, wk, ks, p -% WK_MSG)) { return A_INTERNAL_ERROR }
   if (!keyApplication(st, ks)) { return A_INTERNAL_ERROR }
-  if (!installKeys(ks, KS_S_AP, KS_W_KEY, KS_W_IV)) { return A_INTERNAL_ERROR }
+  if (!installKeys(ks, KS_S_AP, KS_W_KEY, KS_W_IV, suiteAes(st))) { return A_INTERNAL_ERROR }
   stSet(st, ST_WEPOCH, EPOCH_AP)
   stSet(st, ST_WSEQ, 0u64)
   stSet(st, ST_PHASE, P_S_WAIT_FIN)
@@ -825,7 +832,7 @@ private fun serverFinished(st: &mut Bytes, ks: &mut Array<Secret<U8>, 3072>, m: 
   if (ml != 32u64) { return A_DECODE_ERROR }
   if (!finishedOk(st, ks, KS_C_HS, m +% 4u64)) { return A_DECRYPT_ERROR }
   thAddSt(st, m, 36u64)
-  if (!installKeys(ks, KS_C_AP, KS_R_KEY, KS_R_IV)) { return A_INTERNAL_ERROR }
+  if (!installKeys(ks, KS_C_AP, KS_R_KEY, KS_R_IV, suiteAes(st))) { return A_INTERNAL_ERROR }
   stSet(st, ST_REPOCH, EPOCH_AP)
   stSet(st, ST_RSEQ, 0u64)
   stSet(st, ST_SKIP_EARLY, 0u64)
@@ -843,7 +850,7 @@ fun sendKeyUpdate(st: &mut Bytes, wk: &mut Bytes, ks: &mut Array<Secret<U8>, 307
   p = put8(wk, p, request)
   if (!sendFlight(st, wk, ks, 5u64)) { return false }
   val own = if (stGet(st, ST_ROLE) == ROLE_CLIENT) { KS_C_AP } else { KS_S_AP }
-  if (!updateSecret(ks, own, KS_W_KEY, KS_W_IV)) { return false }
+  if (!updateSecret(ks, own, KS_W_KEY, KS_W_IV, suiteAes(st))) { return false }
   stSet(st, ST_WSEQ, 0u64)
   true
 }
@@ -857,7 +864,7 @@ private fun peerKeyUpdate(st: &mut Bytes, wk: &mut Bytes, ks: &mut Array<Secret<
   if (count > KU_MAX) { return A_UNEXPECTED_MESSAGE }
   stSet(st, ST_KU_COUNT, count)
   val peer = if (stGet(st, ST_ROLE) == ROLE_CLIENT) { KS_S_AP } else { KS_C_AP }
-  if (!updateSecret(ks, peer, KS_R_KEY, KS_R_IV)) { return A_INTERNAL_ERROR }
+  if (!updateSecret(ks, peer, KS_R_KEY, KS_R_IV, suiteAes(st))) { return A_INTERNAL_ERROR }
   stSet(st, ST_RSEQ, 0u64)
   if (v == 1u64 && !hasFlag(st, F_CLOSED_SENT)) {
     if (!sendKeyUpdate(st, wk, ks, 0u64)) { return A_INTERNAL_ERROR }

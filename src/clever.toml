@@ -2,4 +2,4 @@
 name = "tls13"
 [deps]
 # cleverlang lib/crypto at 96856c7e, fetched into vendor/store (tools/clever.sh sets CLEVER_CACHE)
-crypto = { hash = "sha256:02b64653e108619a08d5c542edc2bb6efffe326ac8e030dffb05468bb3736205" }
+crypto = { hash = "sha256:19768e766c353b1986763495120152f8916b4512d322bdc1551b1e2a692610e2" }

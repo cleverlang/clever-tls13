@@ -48,13 +48,13 @@ through LLVM).
 | | |
 |---|---|
 | version | TLS 1.3 only (`supported_versions`); a TLS 1.2 or older ServerHello is refused (`protocol_version`, or `illegal_parameter` when its random carries the downgrade sentinel) |
-| cipher suite | TLS_CHACHA20_POLY1305_SHA256 only |
+| cipher suite | client: TLS_AES_128_GCM_SHA256 (offered first: hardware AES and carry-less multiply, `src/gcm.clvr`) and TLS_CHACHA20_POLY1305_SHA256; server: TLS_CHACHA20_POLY1305_SHA256 only |
 | key exchange | X25519MLKEM768 (0x11ec: ML-KEM-768 then X25519, 64-byte shared secret) and X25519 (0x001d); the client may share both at once (one X25519 key for both, as draft-ietf-tls-ecdhe-mlkem allows) or one and be asked for the other (HelloRetryRequest); an all-zero X25519 result and an encapsulation key failing FIPS 203's modulus check are refused |
 | server signature | Ed25519 (0x0807) |
 | server certificates the client accepts | Ed25519 or ECDSA P-256 (CertificateVerify 0x0807 or 0x0403), issued by the one configured trust anchor (Ed25519 or ECDSA P-256 with SHA-256) or that anchor itself (pinned); checked: issuer, signature, validity period (when the caller gives the time), subjectAltName host name (exact or a leftmost-label wildcard), keyUsage and extKeyUsage, unknown critical extensions. Intermediate certificates are not followed. |
 | messages | ClientHello, ServerHello, HelloRetryRequest (cookie echoed), EncryptedExtensions, CertificateRequest (answered with an empty Certificate), Certificate, CertificateVerify, Finished, KeyUpdate (both ways, with or without a request; 32 in a row without data at most), NewSessionTicket (ignored), alerts, close_notify |
 | middlebox compatibility | a 32-byte legacy_session_id; one ChangeCipherSpec sent; the peer's (the single byte 1, unprotected, during the handshake) dropped |
-| not supported | PSK, resumption, 0-RTT (a server skips the early data it cannot read), client certificates, ALPN, AES-GCM, other signature schemes, certificate chains, revocation |
+| not supported | PSK, resumption, 0-RTT (a server skips the early data it cannot read), client certificates, ALPN, AES-256-GCM, AES-GCM on the server, other signature schemes, certificate chains, revocation |
 
 Strictness: lengths must add up exactly, an extension may appear once, nothing that was not
 offered may come back (`unsupported_extension`), a handshake message may not span a key
@@ -113,7 +113,7 @@ memory; a `&Bytes` is an (i32 pointer, i64 length) pair above `__heap_base`.
 | `src/keysched.clvr`, `src/hkdf.clvr`, `src/sha2.clvr` | the key schedule and transcript; HMAC and HKDF over `Secret<..>`; SHA-256/512 over secrets |
 | `src/kex.clvr`, `src/mlkem.clvr`, `src/edbase.clvr` | key exchange; ML-KEM-768 with every secret typed; the fixed-base comb (Ed25519 signing, X25519 public keys) |
 | `src/x509.clvr` | DER and the certificate checks |
-| `src/sign.clvr`, `src/ed25519.clvr`, `src/p256.clvr`, `src/hash.clvr`, `src/aead.clvr` | Ed25519 signing and verification, ECDSA P-256 verification, public SHA-2, ChaCha20-Poly1305 |
+| `src/sign.clvr`, `src/ed25519.clvr`, `src/p256.clvr`, `src/hash.clvr`, `src/aead.clvr`, `src/gcm.clvr` | Ed25519 signing and verification, ECDSA P-256 verification, public SHA-2, ChaCha20-Poly1305, AES-128-GCM |
 | `src/layout.clvr` | the buffers' layout |
 | `vendor/store/` | cleverlang's `lib/crypto` at 96856c7e, pinned by hash (`src/clever.toml`) |
 | `tests/` | the gate (`tests/run.sh`), the C tests, the fuzzers, interop, vectors, certificates |

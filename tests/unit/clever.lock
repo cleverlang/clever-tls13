@@ -1,7 +1,7 @@
 # clever.lock (SPEC-v3 §8.4): the trust surface of every dependency this package
 # uses. Written by `clever lock --accept`; `clever build` fails when it differs.
 version 1
-toolchain clever sha256:0fac8f23a1bfae03c0328c5da99d44263b5be69f55f794764631f5fb8827a4c5
+toolchain clever sha256:90cb2df376de696dd7f1c55b3c76849a660245b27c35ca1d3ff74ec5073bafc2
 dep crypto
   def crypto::ED_2D const code=sha256:0a3032a8f3ab8a46e879a9df22ef89dc7a40376f0d4b911f308f58b528ae90b3 spec=sha256:b3286a98c283ffe5e8fc79b75c83599b324678821b2ebaf2ddb33d6975948703
   def crypto::GAMMA_R const code=sha256:5396ea6d895c345dae4dd6b210a0bda5fd0c9706fc434e4a43d022678d1b6992 spec=sha256:b3286a98c283ffe5e8fc79b75c83599b324678821b2ebaf2ddb33d6975948703
@@ -434,15 +434,11 @@ dep crypto
   def crypto::gcdUpdateFgSecret fun code=sha256:4c7e0d530328e607367bc858ffa12c2155aed33a0631026cef2e14886d7bcfe8 spec=sha256:667c13d7a401638b19d633f78837eaa6bac89e54095ff24f16ef1d22d32d8e74 sig=(&mut Array<I64, 5>, &mut Array<I64, 5>, &Array<I64, 5>): Unit
   def crypto::inv62 fun code=sha256:991374c6690591c74d1b79557aac015fdd7fbad0646e5772cf207f749447b57f spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(U64): I64
   def crypto::invNttLayer fun code=sha256:563ac080b2fbb84a589739f8d72531b001853dd66819a26d6b768ecb4fa94455 spec=sha256:6630891eef6618f02179dc179a16e3c0a321f12ab16ba2f70281ce151f19b31a sig=(&mut Array<U16, 256>, U32, U16): Unit
-  def crypto::keccak::KECCAK_RC const code=sha256:6f36ed4d7db5eb71f6c13dc7f569c50d463980d2786ec4a76241b44a9f562e70 spec=sha256:b3286a98c283ffe5e8fc79b75c83599b324678821b2ebaf2ddb33d6975948703
   def crypto::keccakAbsorb fun code=sha256:abb81ffa457eac138eb4e8fc6e6a2392398401424b8538b97e38890c58129a5e spec=sha256:6f670533fe86d5cbd05d5427529db47cf48f05451d35392c7c6edfec62809c97 sig=(&mut Array<U64, 25>, &Slice<U8>, U64, U8): Unit
-  def crypto::keccakAbsorbSecret fun code=sha256:12ebbe99a38f4350169b9985f0a8da75420a21632261b920a0390550d2d1f27d spec=sha256:13487d953888cc4d73f16539f28df5db850e00c91834d6498120cbd8826e654d sig=(&mut Array<U64, 25>, &Slice<U8>, U64, U8): Unit
-  def crypto::keccakChiSecret fun code=sha256:a71002369ba1d162dd450bfe14a8bbf530e44cb789d1b0f90540c9880f11fc33 spec=sha256:eead0019174bd677acd9a7c1d82ad6ed36996c891a3327e4f82d4b17ff611f1b sig=(U64, U64, U64): U64
+  def crypto::keccakAbsorbSecret fun code=sha256:f2d673c84c09ca0b4b20a8bb6b94a9f040e73bbe26aaa22a4e27f21e5454313b spec=sha256:13487d953888cc4d73f16539f28df5db850e00c91834d6498120cbd8826e654d sig=(&mut Array<U64, 25>, &Slice<U8>, U64, U8): Unit
   def crypto::keccakF1600 fun code=sha256:f6d5c68e49cc307e899415e83c0be8204e1eb1416c7b5e2b617a30ebf199fcd8 spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(&mut Array<U64, 25>): Unit
-  def crypto::keccakF1600Secret fun code=sha256:b661f593e72fc0a47b1e3b24371fd7421c2017d5751f63ad9ea7259cd33410d1 spec=sha256:683857c005af2446d2d3a2b800c4474db769503919b2b6abd8e67f2c9a1b1c75 sig=(&mut Array<U64, 25>): Unit
   def crypto::keccakF1600x2 fun code=sha256:4e1d8e8a5064580212a1c42c5ad944ceed63a8c3dd4786e24adc9cef52267399 spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&mut Array<U64, 25>, &mut Array<U64, 25>): Unit
-  def crypto::keccakSqueeze fun code=sha256:3ae57649aacf6f51ecbf17dc27b8ea340de15057d24f4834f23403b62d829c8c spec=sha256:d70fe46994808940fd238fe925f61fc1553c8923b92d7ab7330234e19c8a644f sig=(&mut Array<U64, 25>, &mut Slice<U8>, U64): Unit
-  def crypto::keccakSqueezeSecret fun code=sha256:c7077ea49952f3c5748e7ef88e0afd8cf055f68851911565d556b8b95d23966c spec=sha256:3c5a4bda859c327a8dc00b9fb904db4647d37a453c191f568bbba653827c2818 sig=(&mut Array<U64, 25>, &mut Slice<U8>, U64): Unit
+  def crypto::keccakSqueezeSecret fun code=sha256:41cd9f47c7522fe617b277353d11f7a5ff4066bb2305cc5590e35f67206e2e75 spec=sha256:3c5a4bda859c327a8dc00b9fb904db4647d37a453c191f568bbba653827c2818 sig=(&mut Array<U64, 25>, &mut Slice<U8>, U64): Unit
   def crypto::keccakStoreLanes fun code=sha256:faf6ed0e141fd82d7cc8ddc0b7e03018a8adc7e4ff07129f6e1b7e6c6206ffae spec=sha256:3b72eb78da2d892127d42b0e61245d2d00184a3280dea3321874eae174caea3a sig=(&mut Slice<U8>, &Array<U64, 25>, U32): Unit
   def crypto::keccakStoreLanesSecret fun code=sha256:faf6ed0e141fd82d7cc8ddc0b7e03018a8adc7e4ff07129f6e1b7e6c6206ffae spec=sha256:883c9cb0be45f294e2a70f9ae2e6c4d4ed80527f03e3f05e2adaa9c280f7b25d sig=(&mut Slice<U8>, &Array<U64, 25>, U32): Unit
   def crypto::keccakXorLanes fun code=sha256:a91c4925ad847659bd0448ca89185423b1acfe0498b9d1a1ed3fac30d7c84a26 spec=sha256:3b72eb78da2d892127d42b0e61245d2d00184a3280dea3321874eae174caea3a sig=(&mut Array<U64, 25>, &Slice<U8>, U32): Unit
@@ -452,9 +448,9 @@ dep crypto
   def crypto::mlkem768::mlkemCompress1Secret fun code=sha256:09181764928bdbebfcc6449095c6d88ac8926762ee5d19913f423d7ead4cb1dc spec=sha256:99d09be579a648e1516f4991b336857b4fd820d2fb408aea8bab36a40d099954 sig=(U16): U8
   def crypto::mlkem768::mlkemCompress4Secret fun code=sha256:80c352f3b9646fd07a9d404f5360aff10e76ea9dd1876ba5281e5969d48ec46d spec=sha256:99d09be579a648e1516f4991b336857b4fd820d2fb408aea8bab36a40d099954 sig=(U16): U8
   def crypto::mlkem768::mlkemEncode12Public fun code=sha256:47e9e9bfc1a8c8b98ae48e1ee6d0be1cbdd5bb278178a5765f2aaa913b5d7635 spec=sha256:bb64f95dfd797f9e5bb335e8f8129854668ad7d4321349d2da8976614b868b0d sig=(&mut Array<U8, 384>, &Array<U16, 256>): Unit
-  def crypto::mlkem768Decaps fun code=sha256:5921c36d893fc3c99fd175682b1bfc398f5336cace51e3fb6196034832a366b9 spec=sha256:67629e947865b37ba90adb88c4700df32a2de9ef03873667f83ed408866a8543 sig=(&mut Array<U8, 32>, &Array<U8, 2400>, &Array<U8, 1088>): Unit
-  def crypto::mlkem768Encaps fun code=sha256:b0f64bd8f0936f70904cc117b2ee711883bec805cce7ea30e6b4bbc35af36e1d spec=sha256:e2e9965ef58fd3c69afbb5c1d07b17d23b9d12816743ef6e756054d8a28d2d95 sig=(&mut Array<U8, 1088>, &mut Array<U8, 32>, &Array<U8, 1184>, &Array<U8, 32>): Unit
-  def crypto::mlkem768Keygen fun code=sha256:dc73fcbdbc0b78d522a521dc91afed8cbd83bbc1c2409f5b63f126747159f651 spec=sha256:5f80ad67739e0ebd764a523b23ab957463fc48a09e298c8d56eb76d4c60af69b sig=(&mut Array<U8, 1184>, &mut Array<U8, 2400>, &Array<U8, 32>, &Array<U8, 32>): Unit
+  def crypto::mlkem768Decaps fun code=sha256:592324df2cc0267aa5062545a6fa65b7415c7687b2e102c76aa5111e6a8e4eb0 spec=sha256:b94bec25e7610289d04f90dd666b87eefea394b69dec1d6095cb9d96fa84f490 sig=(&mut Array<U8, 32>, &Array<U8, 2400>, &Array<U8, 1088>): Unit
+  def crypto::mlkem768Encaps fun code=sha256:9d53df6ca47af7f4933e72e69edeb316e496e5612521d9b57a0ff2b96fafccaa spec=sha256:463705cec4efab4c428a880f3e2c1688e473c74de0c806236c8243740af79dd7 sig=(&mut Array<U8, 1088>, &mut Array<U8, 32>, &Array<U8, 1184>, &Array<U8, 32>): Unit
+  def crypto::mlkem768Keygen fun code=sha256:86e4dea53c59e470c866fd6c056192885ebfd7c53194a1049a7c8d1ff0b52bbe spec=sha256:57e5ba06bb23d83fe744ceef196311ea3275de09fd7fb2c2206f8825d6651926 sig=(&mut Array<U8, 1184>, &mut Array<U8, 2400>, &Array<U8, 32>, &Array<U8, 32>): Unit
   def crypto::mlkemAccReduce fun code=sha256:093394fd135b01638e629af14b5ef0e690c9103f3b2ddaebc3aa4cdcdb47a619 spec=sha256:4fb930abd56bdce775d33ce3b1409786d8efd21f0c1a22933425195b59bec490 sig=(&mut Array<U16, 256>, &Array<U32, 256>): Unit
   def crypto::mlkemAccReduceAdd fun code=sha256:e9edab16c7479f03d4e613f90fc684c9727f6ac77f709d1fcc0acf1180b137e2 spec=sha256:667c13d7a401638b19d633f78837eaa6bac89e54095ff24f16ef1d22d32d8e74 sig=(&mut Array<U16, 256>, &Array<U32, 256>, &Array<U16, 256>): Unit
   def crypto::mlkemAdd fun code=sha256:39a205241ebca9c153e227fa6e7ab45a40208d27c856d9b81a14369cd55e4a60 spec=sha256:4fb930abd56bdce775d33ce3b1409786d8efd21f0c1a22933425195b59bec490 sig=(&mut Array<U16, 256>, &Array<U16, 256>): Unit
@@ -475,12 +471,12 @@ dep crypto
   def crypto::mlkemMatrix fun code=sha256:28baa0bbea114585124d4e6da27fc587ce62f01196e15ec212fd47d261d2a19b spec=sha256:8baffc4dad4167491c9041e41e8baf543c64eb7a9fa17f95c0befbb40f3f77d8 sig=(&mut Array<U16, 2304>, &Array<U8, 32>, Bool): Unit
   def crypto::mlkemMatrixSeed fun code=sha256:e635c5875d0ff6a869ccd7c1f2bfd5275af34230f4179828538f73734d6c048f spec=sha256:3b72eb78da2d892127d42b0e61245d2d00184a3280dea3321874eae174caea3a sig=(&mut Array<U8, 34>, U32, Bool): Unit
   def crypto::mlkemMulAcc fun code=sha256:17c4329bb765aecb5d7e20a3392af30b5d44bb1e2ba10448e8602614d2b2b3ba spec=sha256:667c13d7a401638b19d633f78837eaa6bac89e54095ff24f16ef1d22d32d8e74 sig=(&mut Array<U32, 256>, &Array<U16, 256>, &Array<U16, 256>): Unit
-  def crypto::mlkemNoise fun code=sha256:99271c80af3f7ab60c04ec38018812960d384759fcb9e73509b70155991d92c6 spec=sha256:91c8969f6a33f4521dae5498e62b2397a7a0ff0f12a83b88d50b46eaa3258e50 sig=(&mut Array<U16, 256>, &Array<U8, 32>, U8): Unit
-  def crypto::mlkemNoise2 fun code=sha256:4df4311135e55f06faedd5b6a4d93bb02245192f10d4250fe3d7ebb439f4523d spec=sha256:0a46bcf395dc067693568ad706bbfb7f147e340fc9951295853feab9d5b48a02 sig=(&mut Array<U16, 256>, &mut Array<U16, 256>, &Array<U8, 32>, U8, U8): Unit
+  def crypto::mlkemNoise fun code=sha256:60ab9d49c78b2a974f4299146d36606416fbacce05d02247b45fe39a3e5c4aad spec=sha256:0df1dbdbcf934a534f7dfff0f62cc33e04e4e2dc7f6eb79ffe22fd7e2d3b46fd sig=(&mut Array<U16, 256>, &Array<U8, 32>, U8): Unit
+  def crypto::mlkemNoise2 fun code=sha256:fbdcd15f7a918858e58890bda16aed929c543ac306046018251675586991d25e spec=sha256:29ce7dfbb7ec5bc8e02fd9db5bb55c9f778cb66eba65f0cb08c34980e643fdc9 sig=(&mut Array<U16, 256>, &mut Array<U16, 256>, &Array<U8, 32>, U8, U8): Unit
   def crypto::mlkemNtt fun code=sha256:3842f4e6e2065ad0f594c63660e0e4019c9cd0958d2df2b1c0cbe97fb0642667 spec=sha256:683857c005af2446d2d3a2b800c4474db769503919b2b6abd8e67f2c9a1b1c75 sig=(&mut Array<U16, 256>): Unit
   def crypto::mlkemPkeDecrypt fun code=sha256:1141c613554a2b2accab912eeb95c2150a79cdc4aca2e20a0c6550b3ccf94d2c spec=sha256:1781ad51a62eac7f4914031910cc8dfe7539cfc93458f8f5ca7809a26af0ee72 sig=(&mut Array<U8, 32>, &Array<U8, 1152>, &Array<U8, 1088>): Unit
-  def crypto::mlkemPkeEncrypt fun code=sha256:a6db9712c7e117813c5064951267754b9f660e261a4ad47fb449a6991e664c06 spec=sha256:d1e2cb0cd866684d2798ab7df4c45fa63fb0e7bed9592ac6f7700395aa2d34f6 sig=(&mut Array<U8, 1088>, &Array<U8, 1184>, &Array<U8, 32>, &Array<U8, 32>): Unit
-  def crypto::mlkemPkeKeygen fun code=sha256:a424bedc05db8a830410a986891358d9ce7bc5c37f373253ecb17267871cb4c8 spec=sha256:bfb590931f865e1da42edddbc11bd292c5d5ff6003387a062c3c1cec122cdf93 sig=(&mut Array<U8, 1184>, &mut Array<U8, 1152>, &Array<U8, 32>): Unit
+  def crypto::mlkemPkeEncrypt fun code=sha256:253f54fbdadbf28cdd5eadff7d23c9e45c228d5c29d308e91a86039fe417700d spec=sha256:4c63918ee45fef56e8e5f14e7228b3ab4d61f49ed510e9422370df22d291a915 sig=(&mut Array<U8, 1088>, &Array<U8, 1184>, &Array<U8, 32>, &Array<U8, 32>): Unit
+  def crypto::mlkemPkeKeygen fun code=sha256:9ec4f8256c3ff3bb05ba501d5feba8026eb50adc6161b70fce174749f04d10c4 spec=sha256:1cda5f4d79ac468830e8c193ec6ed7412717f06a17fc14eb156e04f5142af936 sig=(&mut Array<U8, 1184>, &mut Array<U8, 1152>, &Array<U8, 32>): Unit
   def crypto::mlkemRejBlock fun code=sha256:049d06ab3d84cae1ae932d4d4af29f6e30bc398aafe9b944e34f0dc923f53671 spec=sha256:3b72eb78da2d892127d42b0e61245d2d00184a3280dea3321874eae174caea3a sig=(&mut Array<U16, 384>, &Array<U8, 168>, U32): U32
   def crypto::mlkemSampleNtt fun code=sha256:f51206b70a30472e3056a3597c9f648102274cfb8291232df93ed3eda4d05b2a spec=sha256:ad619122f32ee3ec701b44d614a7f6c0c097a9ceb620be6077d39db5c29d7a9e sig=(&mut Array<U16, 256>, &Array<U8, 34>): Unit
   def crypto::mlkemSampleNtt2 fun code=sha256:390f537692fbda42e2b6acc1d8ce50d1615e0c3aedf1d2f4349627f4ce75c9da spec=sha256:193e35401bbce680a6173d4a8d282b16702d41c55b878191d5134349b7f78d28 sig=(&mut Array<U16, 256>, &mut Array<U16, 256>, &Array<U8, 34>, &Array<U8, 34>): Unit
@@ -497,18 +493,16 @@ dep crypto
   def crypto::sha256::K const code=sha256:8092a41d6b2abe50980f2c3aa582b8e0f0b52251aef6fcccb38a2b04caf6c795 spec=sha256:b3286a98c283ffe5e8fc79b75c83599b324678821b2ebaf2ddb33d6975948703
   def crypto::sha256CompressHw fun code=sha256:c2720279cbd28dde9411cc39532ece8ac152a3d41c521a21187bc79d1fedf7ac spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&mut Array<U32, 8>, &Array<U8, 64>): Unit
   def crypto::sha3_256 fun code=sha256:97dd599a0e33eae6072a6804ecfc82da87f7936686ff72eaadad20a9418fb9e3 spec=sha256:1ba46e0f0f8ea7a49eb50decd6068bccfed1f9390e50bab886f74fafd8167830 sig=(&mut Array<U8, 32>, &Slice<U8>): Unit
-  def crypto::sha3_512 fun code=sha256:ea58c5aec6dfee1c87cb34b4f231ae0583acdd4f65e7bc092b7450717cd67707 spec=sha256:1ba46e0f0f8ea7a49eb50decd6068bccfed1f9390e50bab886f74fafd8167830 sig=(&mut Array<U8, 64>, &Slice<U8>): Unit
-  def crypto::sha3_512Secret fun code=sha256:f2a58b3a29897d7cc2e02b3c54a0dfe421fdfa10f8b89cbcc2d4f37890ed925b spec=sha256:2778da930657a2a98ec3fa41d7a53e09bde1d046cc8c64cf56100425519e3eda sig=(&mut Array<U8, 64>, &Slice<U8>): Unit
+  def crypto::sha3_512Secret fun code=sha256:3652753e7c95c5a98bebd986002554f64a42f783f6fb1be59c94ad0a892b704e spec=sha256:2778da930657a2a98ec3fa41d7a53e09bde1d046cc8c64cf56100425519e3eda sig=(&mut Array<U8, 64>, &Slice<U8>): Unit
   def crypto::sha512::K const code=sha256:ca3bed1f6a85fa9c1f6c19b78f00dce7c6f68cbe2bd4f9b4bf55f4d96b7e7be9 spec=sha256:b3286a98c283ffe5e8fc79b75c83599b324678821b2ebaf2ddb33d6975948703
   def crypto::sha512CompressHw fun code=sha256:4cc3a776a7a66172ed2fd93656441538fbe901da7de631fe57ba1593336a8ace spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&mut Array<U64, 8>, &Array<U8, 128>): Unit
   def crypto::shake128Block fun code=sha256:5a877bea4ca9c40d2c49943f5c8c4976b3d8436b097f6c083f46a5e78c132f92 spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&mut Array<U64, 25>, &mut Array<U8, 168>): Unit
   def crypto::shake128Block2 fun code=sha256:185a5f307561ae31d53dc571932f75388aaa4021f1452735474a7ee992d72f61 spec=sha256:ba2d689e7bbcf4f8900fc78f4ab032cf4b6104dee7e60cd6a13a70f452a33273 sig=(&mut Array<U64, 25>, &mut Array<U64, 25>, &mut Array<U8, 168>, &mut Array<U8, 168>): Unit
   def crypto::shake128Start fun code=sha256:6b18cdd00db9b9c71725c8e91d109112fa7b038b7d6d1a36bf7645176247a0c4 spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&mut Array<U64, 25>, &Slice<U8>): Unit
-  def crypto::shake256 fun code=sha256:eb7efda119cece8ce9c9e9f318431676362574d699c40822f3cffd77dd395adc spec=sha256:1ba46e0f0f8ea7a49eb50decd6068bccfed1f9390e50bab886f74fafd8167830 sig=(&mut Slice<U8>, &Slice<U8>): Unit
-  def crypto::shake256Block fun code=sha256:484223778fc292faf9c0ce4453996fdceae71da7498f3189e16675e1a1499895 spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&mut Array<U64, 25>, &mut Array<U8, 136>): Unit
-  def crypto::shake256Block2 fun code=sha256:ddf9f0032fcd79ee89baa68aeeab57f9b58109d4f28482d679334d6ef3a08914 spec=sha256:ba2d689e7bbcf4f8900fc78f4ab032cf4b6104dee7e60cd6a13a70f452a33273 sig=(&mut Array<U64, 25>, &mut Array<U64, 25>, &mut Array<U8, 136>, &mut Array<U8, 136>): Unit
-  def crypto::shake256Secret fun code=sha256:231b88cb5e5f22843f6791caa823bd02c74a69742463f01a9ce8747fe8a9aa81 spec=sha256:2778da930657a2a98ec3fa41d7a53e09bde1d046cc8c64cf56100425519e3eda sig=(&mut Slice<U8>, &Slice<U8>): Unit
-  def crypto::shake256Start fun code=sha256:3ef0af89634817a9dbc6f0654062199ac6163655725ffd27b6a7f3a5e9cc5670 spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&mut Array<U64, 25>, &Slice<U8>): Unit
+  def crypto::shake256Block2Secret fun code=sha256:3044b53d98cbb9e35a6b162fd5235467ee76353b8356f91d388857eec971462c spec=sha256:f0af193fb3c403e16c1b798b82a8c446130ee3bfe03a0e2e13121a271b154307 sig=(&mut Array<U64, 25>, &mut Array<U64, 25>, &mut Array<U8, 136>, &mut Array<U8, 136>): Unit
+  def crypto::shake256BlockSecret fun code=sha256:2cfed94a8d9ca43bf95b8b552fd61abd82579681a2e168257fd2dec76c4555de spec=sha256:4fb930abd56bdce775d33ce3b1409786d8efd21f0c1a22933425195b59bec490 sig=(&mut Array<U64, 25>, &mut Array<U8, 136>): Unit
+  def crypto::shake256Secret fun code=sha256:a1ea00bfc41b96615282aa8bd1c9bbbe0e2dae650a0f0e51414322f3b1f5081d spec=sha256:2778da930657a2a98ec3fa41d7a53e09bde1d046cc8c64cf56100425519e3eda sig=(&mut Slice<U8>, &Slice<U8>): Unit
+  def crypto::shake256StartSecret fun code=sha256:166510a3893b861842d6b1344cdd312a29c0989a7709b203671f1e1c0ed8b3e8 spec=sha256:4fb930abd56bdce775d33ce3b1409786d8efd21f0c1a22933425195b59bec490 sig=(&mut Array<U64, 25>, &Slice<U8>): Unit
   def crypto::signed62 fun code=sha256:6f5cb5228e7f26aa34ceea9f1c0ffc22b20e82e1e64ac68d7d61720362f15604 spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(Array<U64, 4>): Array<I64, 5>
   def crypto::signed62Secret fun code=sha256:6f5cb5228e7f26aa34ceea9f1c0ffc22b20e82e1e64ac68d7d61720362f15604 spec=sha256:6b1e1f2e420e84d13bf656277c9c83cef35bc891587c107d47bb84626255bf8f sig=(Array<U64, 4>): Array<I64, 5>
   def crypto::x25519 fun code=sha256:c2cbd8a442474d3cb054f302f94e6bdc15bf761e5c66a363a27a563c03904981 spec=sha256:c847001975b1df3dfc3a90ca4d180f56d3a9341954b8bebefda8ed28864fcc02 sig=(&mut Array<U8, 32>, &Array<U8, 32>, &Array<U8, 32>): Unit
@@ -527,7 +521,6 @@ dep crypto
   intrinsic prim.ct
   intrinsic prim.scalar
   intrinsic prim.vec
-  intrinsic rotl
   intrinsic sha256Rounds4
   intrinsic sha256Sched4
   intrinsic sha512Rounds2
@@ -540,7 +533,6 @@ dep crypto
   law crypto::fqCsub_spec proven law fqCsub_spec(x: U16): x >= MLKEM_2Q || fqCsub(x) == x % MLKEM_Q
   law crypto::fqMontRed_spec proven law fqMontRed_spec(x: U32): x >= 3329u32 << 16 || (fqMontRed(x) < MLKEM_2Q && (fqMontRed(x).toU32() << 16) % 3329 == x % 3329)
   law crypto::fqShoup_spec proven law fqShoup_spec( a: U16, w: U16, ws: U16 ): w >= MLKEM_Q || ws.toU32() != (w.toU32() << 16) / 3329 || (fqShoup( a, w, ws ) < MLKEM_2Q && fqShoup(a, w, ws).toU32() % 3329 == (a.toU32() * w.toU32()) % 3329)
-  law crypto::keccak_chi_spec proven law keccak_chi_spec(a: U64, b: U64, c: U64): keccakChiSecret(a, b, c) == (a ^ ((b ^ 0xFFFFFFFFFFFFFFFFu64) & c)) && keccakChiSecret(a, b, 0u64) == a
   requires crypto::P256Fn.negInvWord#1 m0 & 1 == 1
   requires crypto::P256Fp.negInvWord#1 m0 & 1 == 1
 dep tls13
@@ -664,7 +656,7 @@ dep tls13
   def tls13::hmacKey fun code=sha256:19957c3ce9e09fb36e6134381bb94912e2244fd62a78c7b5714c2a70e5af002b spec=sha256:8d8d90312437e8fdcbfd8ad4a3393efe9bb9cd2dde923e931e2b29d4cfffe7c4 sig=(&Slice<U8>): tls13::HmacKey
   def tls13::hmacWith fun code=sha256:4844dc86fcb73340777365a4a211b01e0b08b9576aa9b60fb54583cfc1298489 spec=sha256:8e0cfa4ac38a649be068724b8138bb4e3e3d0647f61c4989a192f45ea08bec3c sig=(&mut Array<U8, 32>, &tls13::HmacKey, &Slice<U8>): Unit
   def tls13::innerEnd fun code=sha256:be2cd2592dce18b3993199e0ddcb4868615e575dc8af705c6611fe04bb015d72 spec=sha256:ec9c72db6b165173d9d9de7ec2fb0bf7ddfddbe118bba46dce1210823cf3f58a sig=(&Slice<U8>): U64
-  def tls13::installKeys fun code=sha256:ba83edbbb7ec9372439c9a52e3e73816a81b26f590fc15f68162c09af57d4da3 spec=sha256:b94d95b2be16efee5bda8c7d3031bdd2d73c8082a2bc26d6b95e9fd7cef89549 sig=(&mut Array<U8, 3072>, U64, U64, U64): Bool
+  def tls13::installKeys fun code=sha256:7902a9c87d47b2e98fecaebd851c72365feaff1d90b184f57953b52b125417fe spec=sha256:a8248b14ed05bccfdfc8522f253c6f197eb556ac4658e741fe47a13b14f75d55 sig=(&mut Array<U8, 3072>, U64, U64, U64, Bool): Bool
   def tls13::keyApplication fun code=sha256:1d5358e17032a03dfa47fb8aeee2af079ad2f6c999e1cdf11a72c9778f06c733 spec=sha256:66aeb4e84f5e6aa50e0773e66c498d447a3b99b98494dcaaa4ce7ea04e26aa1e sig=(&Slice<U8>, &mut Array<U8, 3072>): Bool
   def tls13::keyHandshake fun code=sha256:5585d9d4725dec48d5752dc436b47d496cf00206fc862ab4a0f007fa0f9fa1c2 spec=sha256:aba873c7b81c0db8cc811eb0bd2cc04a7c0851a9f2c160876750f607bb0e579f sig=(&Slice<U8>, &mut Array<U8, 3072>): Bool
   def tls13::keysched::DERIVED0_INNER const code=sha256:8103db20103f17dcdd4f9eedef4e9ee0968c13482b1ba7c8896fff1e3fb57f61 spec=sha256:b3286a98c283ffe5e8fc79b75c83599b324678821b2ebaf2ddb33d6975948703
@@ -679,17 +671,17 @@ dep tls13
   def tls13::mlkem::compressEncode10 fun code=sha256:3c6053c671b3891a43fb3467ca84ecb80c84aec43a75dd032fdb5c31aca8bb4d spec=sha256:4fb930abd56bdce775d33ce3b1409786d8efd21f0c1a22933425195b59bec490 sig=(&mut Array<U8, 320>, &Array<U16, 256>): Unit
   def tls13::mlkem::compressEncode4 fun code=sha256:dca04b96a36c5d47803c3ecb5bf75aac676f2b901165c2dc6c852b81f4f8bcf0 spec=sha256:4fb930abd56bdce775d33ce3b1409786d8efd21f0c1a22933425195b59bec490 sig=(&mut Array<U8, 128>, &Array<U16, 256>): Unit
   def tls13::mlkem::matrix fun code=sha256:c640cbf0ad8f5319842912c4560206cdf0244ab317502a4da9d98c7c0700494f spec=sha256:8baffc4dad4167491c9041e41e8baf543c64eb7a9fa17f95c0befbb40f3f77d8 sig=(&mut Array<U16, 2304>, &Array<U8, 32>, Bool): Unit
-  def tls13::mlkem::noise fun code=sha256:7cbb7f14523a64911a257a5563c453f2808b5df886677dc0feecb8d6f4c7e2a8 spec=sha256:384609f656e481ad1f1a3ed5b32987e0568c82c78fabb6bc1786929e7e133ff4 sig=(&mut Array<U16, 256>, &Array<U8, 32>, U8): Unit
+  def tls13::mlkem::noise fun code=sha256:4161308bcf9cb44a6b5a8ec1d2e47847fa0254413e48e83fccc8cc5a8a2e0a21 spec=sha256:384609f656e481ad1f1a3ed5b32987e0568c82c78fabb6bc1786929e7e133ff4 sig=(&mut Array<U16, 256>, &Array<U8, 32>, U8): Unit
   def tls13::mlkem::pkeDecrypt fun code=sha256:f0dd66b4147238b1a47efba5ad51d99b4511c68998740f9fa1f812413ef6367b spec=sha256:1781ad51a62eac7f4914031910cc8dfe7539cfc93458f8f5ca7809a26af0ee72 sig=(&mut Array<U8, 32>, &Array<U8, 2400>, &Array<U8, 1088>): Unit
-  def tls13::mlkem::pkeEncrypt fun code=sha256:538cb370a13b7451c3cede1fca0c035563e9db12f2416080ffb926bf589b174e spec=sha256:639305b64ca0ade7fc35bc62bbc3e8cdce8be60d2fb4e2c8655507a093956c53 sig=(&mut Array<U8, 1088>, &Array<U8, 1184>, &Array<U8, 32>, &Array<U8, 32>): Unit
+  def tls13::mlkem::pkeEncrypt fun code=sha256:a277debf9bcaf8f1185695ea08044652b33f0b13a2833b7507af780d84146db3 spec=sha256:639305b64ca0ade7fc35bc62bbc3e8cdce8be60d2fb4e2c8655507a093956c53 sig=(&mut Array<U8, 1088>, &Array<U8, 1184>, &Array<U8, 32>, &Array<U8, 32>): Unit
   def tls13::mlkem::rejBlock fun code=sha256:5418121c947dbfb0fc0f44121e026ca0baae6293c6ac94ded239586302595b54 spec=sha256:3b72eb78da2d892127d42b0e61245d2d00184a3280dea3321874eae174caea3a sig=(&mut Array<U16, 384>, &Array<U8, 168>, U64): U64
   def tls13::mlkem::sampleNtt fun code=sha256:51654de985907206b753646ef7ee9b17139ebfd6b8d9e4147b38a31bcfe404f3 spec=sha256:ad619122f32ee3ec701b44d614a7f6c0c097a9ceb620be6077d39db5c29d7a9e sig=(&mut Array<U16, 256>, &Array<U8, 34>): Unit
   def tls13::mlkem::sampleNtt2 fun code=sha256:476963ec00930ef448cb1ee211c020418d2e1b97766833a97774e0a1293b8318 spec=sha256:193e35401bbce680a6173d4a8d282b16702d41c55b878191d5134349b7f78d28 sig=(&mut Array<U16, 256>, &mut Array<U16, 256>, &Array<U8, 34>, &Array<U8, 34>): Unit
   def tls13::mlkem::squeeze128 fun code=sha256:a9526e39bb519c893a24388ec47044ae603cb8a2a40905b9b0b5ba383a587277 spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&mut Array<U64, 25>, &mut Array<U8, 168>): Unit
   def tls13::mlkem::squeeze128x2 fun code=sha256:fd92c5e4f6a6c59d0c72323fcfcbfc4f0428993e9a101b31da6f52f75b864f00 spec=sha256:ba2d689e7bbcf4f8900fc78f4ab032cf4b6104dee7e60cd6a13a70f452a33273 sig=(&mut Array<U64, 25>, &mut Array<U64, 25>, &mut Array<U8, 168>, &mut Array<U8, 168>): Unit
-  def tls13::mlkemDecaps fun code=sha256:292089c8c0341678cf1b4b08d2424ea8ab5c368ff7ba7bf19bc0d217a99f4b74 spec=sha256:d45d094d4cc7fd0d5da5795cedb269fcabe75dda22ce7fddd91fd04993734f6f sig=(&mut Array<U8, 32>, &Array<U8, 2400>, &Array<U8, 1088>): Unit
-  def tls13::mlkemEncaps fun code=sha256:689fec9f267444dfe4c5ebfdd91a11081b3e9f8f0808711ad80852b6fe0d0232 spec=sha256:f735018590fe3739bbb498e4821d7ed8e62d8cc76bb08f1dc2093d2cf06145e2 sig=(&mut Array<U8, 1088>, &mut Array<U8, 32>, &Array<U8, 1184>, &Array<U8, 32>): Unit
-  def tls13::mlkemKeygen fun code=sha256:c79ada21662aebe81515456bc0a83390fe03a2352672fbdb2990f7b0ee0c8021 spec=sha256:2add3fd404e0992439345f2f9eef6f7f570df1a8576099287e3e49f688d2bf35 sig=(&mut Array<U8, 1184>, &mut Array<U8, 2400>, &Array<U8, 32>, &Array<U8, 32>): Unit
+  def tls13::mlkemDecaps fun code=sha256:f59ebfcebde799ecf0ada813e04737c552cca99f2b4e3fbcb208be82f9b2752f spec=sha256:d45d094d4cc7fd0d5da5795cedb269fcabe75dda22ce7fddd91fd04993734f6f sig=(&mut Array<U8, 32>, &Array<U8, 2400>, &Array<U8, 1088>): Unit
+  def tls13::mlkemEncaps fun code=sha256:7ac3e3e142a7127ade2212a74f127e773e85b39ddb51f5a65a5002c85bb49adb spec=sha256:f735018590fe3739bbb498e4821d7ed8e62d8cc76bb08f1dc2093d2cf06145e2 sig=(&mut Array<U8, 1088>, &mut Array<U8, 32>, &Array<U8, 1184>, &Array<U8, 32>): Unit
+  def tls13::mlkemKeygen fun code=sha256:fbf6ed1fecc0f20199b70d45bad3a39d27df690c67a9cef38b63fb76b4affc46 spec=sha256:2add3fd404e0992439345f2f9eef6f7f570df1a8576099287e3e49f688d2bf35 sig=(&mut Array<U8, 1184>, &mut Array<U8, 2400>, &Array<U8, 32>, &Array<U8, 32>): Unit
   def tls13::nonZero fun code=sha256:87ea3926124c938e677baf45e43245242c4af0d8850dbf77fc1ce5f961973fa6 spec=sha256:99d09be579a648e1516f4991b336857b4fd820d2fb408aea8bab36a40d099954 sig=(U64): U64
   def tls13::p256::NW const code=sha256:b1870bee806f46747a1bb6df9fb5f3bad790a9d9aee2779aca72ff321f2d47bd spec=sha256:b3286a98c283ffe5e8fc79b75c83599b324678821b2ebaf2ddb33d6975948703
   def tls13::p256::bitAt fun code=sha256:59e01cf232730aebf5ebd8204c90870764a6187aa8e083317b90ed52503aa9ec spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&Array<U64, 4>, U32): U64

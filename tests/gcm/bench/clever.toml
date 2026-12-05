@@ -1,0 +1,9 @@
+[package]
+name = "gcmbench"
+
+[deps]
+tls13 = { path = "../../../src" }
+
+[[bin]]
+name = "gcmbench"
+entry = "main.clvr"

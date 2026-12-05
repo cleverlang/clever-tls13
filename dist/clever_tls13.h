@@ -6,6 +6,10 @@
 #include <stdint.h>
 
 /* a heap block (SPEC-v3 §2.4); hosts only hold handles */
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 typedef struct clv_block clv_block;
 
 /* export tls13_state_size
@@ -109,3 +113,6 @@ uint64_t tls13_close(uint8_t *st, uint64_t st_len, uint8_t *wk, uint64_t wk_len,
  */
 uint64_t tls13_status(const uint8_t *st, uint64_t st_len, const uint8_t *wk, uint64_t wk_len);
 
+#ifdef __cplusplus
+}
+#endif

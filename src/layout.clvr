@@ -48,6 +48,7 @@ const ST_NOW: U64 = 208u64            // client: the time certificates are check
 const ST_GROUPS: U64 = 216u64         // the configured groups (G_* bits)
 const ST_SHARES: U64 = 224u64         // client: the groups it sent key shares for (G_* bits)
 const ST_PEER_SIG: U64 = 232u64       // the signature scheme the peer used
+const ST_SUITE: U64 = 240u64          // the negotiated cipher suite (CS_*), 0 before (ChaCha20-Poly1305)
 const ST_TRANSCRIPT: U64 = 256u64     // crypto.sha256 context (104 bytes)
 const ST_CRANDOM: U64 = 384u64        // client random (32)
 const ST_SRANDOM: U64 = 416u64        // server random (32)

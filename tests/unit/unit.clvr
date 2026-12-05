@@ -142,7 +142,7 @@ export fun unit_schedule(out: &mut Array<Secret<U8>, 272>, st: &mut Bytes, msgs:
   }
   val secrets: Array<U64, 4> = [KS_S_HS, KS_C_HS, KS_S_AP, KS_C_AP]
   for (j in 0u64 until 4u64) {
-    if (!installKeys(ks, secrets[j], KS_W_KEY, KS_W_IV)) { return false }
+    if (!installKeys(ks, secrets[j], KS_W_KEY, KS_W_IV, false)) { return false }
     for (i in 0u64 until 12u64) { out[224u64 + 12u64 * j + i] = ks[KS_W_IV + i] }
   }
   true
