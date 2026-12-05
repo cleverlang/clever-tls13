@@ -1,7 +1,7 @@
 # clever.lock (SPEC-v3 §8.4): the trust surface of every dependency this package
 # uses. Written by `clever lock --accept`; `clever build` fails when it differs.
 version 1
-toolchain clever sha256:90cb2df376de696dd7f1c55b3c76849a660245b27c35ca1d3ff74ec5073bafc2
+toolchain clever sha256:ac8d728d5f16aa543038a2620d5db230815e981931775599f2591c996ddacd5d
 dep crypto
   def crypto::ED_2D const code=sha256:0a3032a8f3ab8a46e879a9df22ef89dc7a40376f0d4b911f308f58b528ae90b3 spec=sha256:b3286a98c283ffe5e8fc79b75c83599b324678821b2ebaf2ddb33d6975948703
   def crypto::GAMMA_R const code=sha256:5396ea6d895c345dae4dd6b210a0bda5fd0c9706fc434e4a43d022678d1b6992 spec=sha256:b3286a98c283ffe5e8fc79b75c83599b324678821b2ebaf2ddb33d6975948703
@@ -655,7 +655,7 @@ dep tls13
   def tls13::hmac fun code=sha256:ff6fadf8ad401bdcb7f7e0c2a982cc53311c1e43e49a7d6d101f9a6074a048a4 spec=sha256:667c13d7a401638b19d633f78837eaa6bac89e54095ff24f16ef1d22d32d8e74 sig=(&mut Array<U8, 32>, &Slice<U8>, &Slice<U8>): Unit
   def tls13::hmacKey fun code=sha256:19957c3ce9e09fb36e6134381bb94912e2244fd62a78c7b5714c2a70e5af002b spec=sha256:8d8d90312437e8fdcbfd8ad4a3393efe9bb9cd2dde923e931e2b29d4cfffe7c4 sig=(&Slice<U8>): tls13::HmacKey
   def tls13::hmacWith fun code=sha256:4844dc86fcb73340777365a4a211b01e0b08b9576aa9b60fb54583cfc1298489 spec=sha256:8e0cfa4ac38a649be068724b8138bb4e3e3d0647f61c4989a192f45ea08bec3c sig=(&mut Array<U8, 32>, &tls13::HmacKey, &Slice<U8>): Unit
-  def tls13::innerEnd fun code=sha256:be2cd2592dce18b3993199e0ddcb4868615e575dc8af705c6611fe04bb015d72 spec=sha256:ec9c72db6b165173d9d9de7ec2fb0bf7ddfddbe118bba46dce1210823cf3f58a sig=(&Slice<U8>): U64
+  def tls13::innerEnd fun code=sha256:5c71f38132b326b9071f530b7cc620ba09e28fd3247bd83146008088af7dacca spec=sha256:85235317c728e5d82c16f58bfcfb20458264e5460c375a48d4cf3d8b171207dd sig=(&Slice<U8>): U64
   def tls13::installKeys fun code=sha256:7902a9c87d47b2e98fecaebd851c72365feaff1d90b184f57953b52b125417fe spec=sha256:a8248b14ed05bccfdfc8522f253c6f197eb556ac4658e741fe47a13b14f75d55 sig=(&mut Array<U8, 3072>, U64, U64, U64, Bool): Bool
   def tls13::keyApplication fun code=sha256:1d5358e17032a03dfa47fb8aeee2af079ad2f6c999e1cdf11a72c9778f06c733 spec=sha256:66aeb4e84f5e6aa50e0773e66c498d447a3b99b98494dcaaa4ce7ea04e26aa1e sig=(&Slice<U8>, &mut Array<U8, 3072>): Bool
   def tls13::keyHandshake fun code=sha256:5585d9d4725dec48d5752dc436b47d496cf00206fc862ab4a0f007fa0f9fa1c2 spec=sha256:aba873c7b81c0db8cc811eb0bd2cc04a7c0851a9f2c160876750f607bb0e579f sig=(&Slice<U8>, &mut Array<U8, 3072>): Bool

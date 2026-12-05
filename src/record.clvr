@@ -105,24 +105,54 @@ fun highByte(w: Secret<U64>): Secret<U64> =
 
 // The length of the content in an inner plaintext (§5.4): one past the last non-zero byte
 // (that byte is the content type), 0 when every byte is zero. Every byte is read and no
-// branch or index depends on a byte: whole words first, then the highest non-zero byte of
-// the last non-zero word, then the bytes after the last whole word. Only the result is
-// declassified (the receiver learns the content's length anyway; the padding hides it
-// from the network).
+// branch or index depends on a byte: whole 64-byte blocks first (eight words each, kept
+// when the block is non-zero: eight independent selects, not one chain per word), then the
+// last non-zero word of the last non-zero block and its highest non-zero byte, then the
+// words and the bytes after the last whole block. Only the result is declassified (the
+// receiver learns the content's length anyway; the padding hides it from the network).
 fun innerEnd(p: &Slice<Secret<U8>>): U64 {
-  val whole = p.len / 8u64 *% 8u64
-  var lastWord: Secret<U64> = 0u64     // 1 + index of the last non-zero word, 0: none
-  var word: Secret<U64> = 0u64
-  if (whole <= p.len) {
-    for (i, c in p.sub(0u64, whole).chunksExact(8)) {
-      val w = c.loadLe64(0u64)
-      val nz = w != 0u64
-      lastWord = select(nz, i +% 1u64, lastWord)
-      word = select(nz, w, word)
+  val blocks = p.len / 64u64 *% 64u64
+  var lastBlock: Secret<U64> = 0u64     // 1 + index of the last non-zero block, 0: none
+  var kept: Array<Secret<U64>, 8> = [0u64; 8]
+  if (blocks <= p.len) {
+    for (i, c in p.sub(0u64, blocks).chunksExact(64)) {
+      val w0 = c.loadLe64(0u64)
+      val w1 = c.loadLe64(8u64)
+      val w2 = c.loadLe64(16u64)
+      val w3 = c.loadLe64(24u64)
+      val w4 = c.loadLe64(32u64)
+      val w5 = c.loadLe64(40u64)
+      val w6 = c.loadLe64(48u64)
+      val w7 = c.loadLe64(56u64)
+      val nz = ((w0 | w1) | (w2 | w3)) | ((w4 | w5) | (w6 | w7)) != 0u64
+      lastBlock = select(nz, i +% 1u64, lastBlock)
+      kept[0] = select(nz, w0, kept[0])
+      kept[1] = select(nz, w1, kept[1])
+      kept[2] = select(nz, w2, kept[2])
+      kept[3] = select(nz, w3, kept[3])
+      kept[4] = select(nz, w4, kept[4])
+      kept[5] = select(nz, w5, kept[5])
+      kept[6] = select(nz, w6, kept[6])
+      kept[7] = select(nz, w7, kept[7])
     }
   }
-  var end = select(lastWord != 0u64, (lastWord -% 1u64) *% 8u64 +% highByte(word), 0u64)
-  for (k in whole until p.len) {
+  var lastWord: Secret<U64> = 0u64      // 1 + index of the last non-zero word of that block
+  var word: Secret<U64> = 0u64
+  for (j in 0u64 until 8u64) {
+    val nz = kept[j] != 0u64
+    lastWord = select(nz, j +% 1u64, lastWord)
+    word = select(nz, kept[j], word)
+  }
+  var end = select(lastBlock != 0u64,
+    (lastBlock -% 1u64) *% 64u64 +% (lastWord -% 1u64) *% 8u64 +% highByte(word), 0u64)
+  val words = p.len / 8u64 *% 8u64
+  if (blocks <= words && words <= p.len) {
+    for (i, c in p.sub(blocks, words -% blocks).chunksExact(8)) {
+      val w = c.loadLe64(0u64)
+      end = select(w != 0u64, blocks +% i *% 8u64 +% highByte(w), end)
+    }
+  }
+  for (k in words until p.len) {
     end = select(p[k] != 0u8, k +% 1u64, end)
   }
   declassify(end)
