@@ -12,7 +12,7 @@
  *     - aggregate result (sret): an extra FIRST parameter pointing to caller-allocated
  *       storage of the result's size; the function returns void.
  *   Several results are returned by value in a struct clv_ret_... { r0; r1; ... }.
- *   Every pointer parameter is `restrict` (noalias): the memory behind a &mut or sret
+ *   A pointer parameter declared `restrict` is noalias: the memory behind a &mut or sret
  *   pointer must not overlap the memory behind any other pointer argument of the call.
  *   Inside Clever the ownership checker enforces this; at an export it is the host's
  *   obligation. If a call traps, the memory behind its &mut pointers is unspecified.
@@ -94,6 +94,72 @@ static inline __attribute__((always_inline)) uint64_t clv_ct_bool(uint64_t c) { 
 #else
 static inline uint64_t clv_ct_bool(uint64_t c) { return c; }
 #endif
+
+/* Secret data (SPEC-v1 §9.7): a function that handled Secret<..> values erases its stack
+   buffers before every return. `clever c --no-zeroize-secrets` builds without it. */
+#if !defined(CLV_ZEROIZE_BUILTIN) && defined(__APPLE__)
+extern int memset_s(void *, size_t, int, size_t);
+#define CLV_ZEROIZE_CALL(p, n) ((void)memset_s((p), (n), 0, (n)))
+#elif !defined(CLV_ZEROIZE_BUILTIN) && ((defined(__GLIBC__) && (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 25))) || defined(__OpenBSD__) || defined(__FreeBSD__) || defined(__NetBSD__) || (defined(__linux__) && !defined(__GLIBC__)))
+extern void explicit_bzero(void *, size_t);
+#define CLV_ZEROIZE_CALL(p, n) explicit_bzero((p), (n))
+#else
+#define CLV_ZEROIZE_CALL(p, n) __builtin_memset((p), 0, (n))
+#endif
+static inline __attribute__((always_inline, unused)) void clv_zeroize(void *p, size_t n) {
+  CLV_ZEROIZE_CALL(p, n);
+  __asm__ __volatile__("" : : "r"(p) : "memory");
+}
+#if (defined(__aarch64__) || defined(__x86_64__)) && !defined(CLV_SCRUB_STATIC)
+#ifndef CLV_SCRUB_MARGIN
+#define CLV_SCRUB_MARGIN 512u
+#endif
+static _Thread_local uintptr_t clv_scrub_low;
+#if defined(__aarch64__)
+#define CLV_SCRUB_SP(s, p) __asm__ __volatile__("mov %0, sp" : "=r"(s) : "r"(p) : "memory")
+#else
+#define CLV_SCRUB_SP(s, p) __asm__ __volatile__("mov %%rsp, %0" : "=r"(s) : "r"(p) : "memory")
+#endif
+/* the lower of two addresses without a branch (the checkers count every conditional branch) */
+static inline __attribute__((always_inline, unused)) uintptr_t clv_scrub_min(uintptr_t a, uintptr_t b) {
+  uintptr_t m = (uintptr_t)0 - (uintptr_t)(a < b);
+  return (a & m) | (b & ~m);
+}
+#define CLV_SCRUB_MARK() do { volatile uint8_t clv_sp_p = 0; uintptr_t clv_sp_s; \
+  CLV_SCRUB_SP(clv_sp_s, &clv_sp_p); clv_scrub_low = clv_scrub_min(clv_sp_s, clv_scrub_low); } while (0)
+static inline __attribute__((always_inline, unused)) uintptr_t clv_scrub_enter(void) {
+  volatile uint8_t p = 0;
+  uintptr_t s;
+  CLV_SCRUB_SP(s, &p);
+  uintptr_t saved = clv_scrub_low;
+  clv_scrub_low = s;
+  return saved;
+}
+static inline __attribute__((always_inline, unused)) void clv_scrub_leave(uintptr_t saved) {
+  clv_scrub_low = clv_scrub_min(saved, clv_scrub_low);
+}
+#define CLV_SCRUB_LOW() (clv_scrub_low - CLV_SCRUB_MARGIN)
+#else
+#define CLV_SCRUB_MARK() ((void)0)
+static inline __attribute__((always_inline, unused)) uintptr_t clv_scrub_enter(void) { return 0; }
+static inline __attribute__((always_inline, unused)) void clv_scrub_leave(uintptr_t saved) { (void)saved; }
+#define CLV_SCRUB_LOW() ((uintptr_t)0)
+#endif
+/* `low` (run-time erasure): frames of 4 KiB below the caller, down past `low`, each erasing
+   its bytes at or above `low`. `low` 0: `n` bytes below the caller's stack pointer, in
+   frames of 4 KiB, one below the other, each zeroed on the way back. No alloca, no heap. */
+static __attribute__((noinline, unused)) void clv_stack_scrub(uintptr_t low, size_t n) {
+  uint8_t buf[4096];
+  if (low != 0u) {
+    uintptr_t b = (uintptr_t)buf;
+    if (b > low) clv_stack_scrub(low, 0u);
+    uintptr_t from = b < low ? low : b;
+    if (from < b + sizeof buf) clv_zeroize((void *)from, (size_t)(b + sizeof buf - from));
+    return;
+  }
+  if (n > sizeof buf) clv_stack_scrub(0u, n - sizeof buf);
+  clv_zeroize(buf, sizeof buf);
+}
 
 #if defined(__ARM_NEON) && !defined(CLEVER_NO_HW)
 #include <arm_neon.h>
@@ -3383,21 +3449,25 @@ static _Alignas(8) __attribute__((unused)) const uint8_t clv_d96_HW_KECCAK_RC[19
 
 /* Flow function tls13_state_size */
 uint64_t tls13_state_size(void) {
+  CLV_SCRUB_MARK();
   return UINT64_C(0x1e200);
 }
 
 /* Flow function tls13_work_size */
 uint64_t tls13_work_size(void) {
+  CLV_SCRUB_MARK();
   return UINT64_C(37888);
 }
 
 /* Flow function tls13_keys_size */
 uint64_t tls13_keys_size(void) {
+  CLV_SCRUB_MARK();
   return UINT64_C(3072);
 }
 
 /* Flow function tls13_entropy_size */
 uint64_t tls13_entropy_size(void) {
+  CLV_SCRUB_MARK();
   return UINT64_C(160);
 }
 
@@ -3424,6 +3494,7 @@ void clv_f4_reset(uint8_t *restrict v0_st, uint64_t v1_st_len, uint8_t *restrict
   bool v41_t = 0;
   uint64_t v56_t = 0;
   bool v57_t = 0;
+  CLV_SCRUB_MARK();
   v6_i = UINT64_C(0);
   { /* block for_end0 */
     L1_for1:; /* loop for1 */
@@ -3520,7 +3591,8 @@ void clv_f4_reset(uint8_t *restrict v0_st, uint64_t v1_st_len, uint8_t *restrict
 }
 
 /* Flow function tls13_client_new */
-uint64_t tls13_client_new(uint8_t *restrict v0_st, uint64_t v1_st_len, uint8_t *restrict v2_wk, uint64_t v3_wk_len, uint8_t *restrict v4_ks, const uint8_t *restrict v5_entropy, uint64_t v6_entropy_len, const uint8_t *restrict v7_server_name, uint64_t v8_server_name_len, const uint8_t *restrict v9_anchor, uint64_t v10_anchor_len, uint64_t v11_groups, uint64_t v12_shares, uint64_t v13_now) {
+uint64_t clv_s_tls13_client_new(uint8_t *restrict v0_st, uint64_t v1_st_len, uint8_t *restrict v2_wk, uint64_t v3_wk_len, uint8_t *restrict v4_ks, const uint8_t *restrict v5_entropy, uint64_t v6_entropy_len, const uint8_t *restrict v7_server_name, uint64_t v8_server_name_len, const uint8_t *restrict v9_anchor, uint64_t v10_anchor_len, uint64_t v11_groups, uint64_t v12_shares, uint64_t v13_now) __attribute__((noinline, visibility("hidden")));
+uint64_t clv_s_tls13_client_new(uint8_t *restrict v0_st, uint64_t v1_st_len, uint8_t *restrict v2_wk, uint64_t v3_wk_len, uint8_t *restrict v4_ks, const uint8_t *restrict v5_entropy, uint64_t v6_entropy_len, const uint8_t *restrict v7_server_name, uint64_t v8_server_name_len, const uint8_t *restrict v9_anchor, uint64_t v10_anchor_len, uint64_t v11_groups, uint64_t v12_shares, uint64_t v13_now) {
   bool v14_call = 0;
   bool v15_t = 0;
   bool v16_or = 0;
@@ -3719,6 +3791,7 @@ uint64_t tls13_client_new(uint8_t *restrict v0_st, uint64_t v1_st_len, uint8_t *
   uint64_t v392_t = 0;
   uint64_t v393_t = 0;
   _Alignas(8) uint8_t clv_stack0[136];
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 136);
   v32_cpy = clv_stack0;
   { /* block opt_inline_228_exit */
@@ -4278,9 +4351,18 @@ uint64_t tls13_client_new(uint8_t *restrict v0_st, uint64_t v1_st_len, uint8_t *
   }
   return UINT64_C(0);
 }
+/* tls13_client_new: entry of a secret computation (SPEC-v1 §9.7) */
+uint64_t tls13_client_new(uint8_t *restrict v0_st, uint64_t v1_st_len, uint8_t *restrict v2_wk, uint64_t v3_wk_len, uint8_t *restrict v4_ks, const uint8_t *restrict v5_entropy, uint64_t v6_entropy_len, const uint8_t *restrict v7_server_name, uint64_t v8_server_name_len, const uint8_t *restrict v9_anchor, uint64_t v10_anchor_len, uint64_t v11_groups, uint64_t v12_shares, uint64_t v13_now) {
+  uintptr_t clv_scrub_s = clv_scrub_enter();
+  uint64_t clv_r = clv_s_tls13_client_new(v0_st, v1_st_len, v2_wk, v3_wk_len, v4_ks, v5_entropy, v6_entropy_len, v7_server_name, v8_server_name_len, v9_anchor, v10_anchor_len, v11_groups, v12_shares, v13_now);
+  clv_stack_scrub(CLV_SCRUB_LOW(), 65536u);
+  clv_scrub_leave(clv_scrub_s);
+  return clv_r;
+}
 
 /* Flow function tls13_server_key */
-void tls13_server_key(uint8_t *restrict v0_key, const uint8_t *restrict v1_seed) {
+void clv_s_tls13_server_key(uint8_t *restrict v0_key, const uint8_t *restrict v1_seed) __attribute__((noinline, visibility("hidden")));
+void clv_s_tls13_server_key(uint8_t *restrict v0_key, const uint8_t *restrict v1_seed) {
   uint8_t *v2_pk = 0;
   uint64_t v3_i = 0;
   bool v4_t = 0;
@@ -4288,6 +4370,7 @@ void tls13_server_key(uint8_t *restrict v0_key, const uint8_t *restrict v1_seed)
   uint64_t v6_t = 0;
   uint8_t v7_ld = 0;
   _Alignas(1) uint8_t clv_stack0[32];
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 32);
   v2_pk = clv_stack0;
   __builtin_memset(v2_pk, 0, 32);
@@ -4310,9 +4393,17 @@ void tls13_server_key(uint8_t *restrict v0_key, const uint8_t *restrict v1_seed)
   L0_for_end0:;
   return;
 }
+/* tls13_server_key: entry of a secret computation (SPEC-v1 §9.7) */
+void tls13_server_key(uint8_t *restrict v0_key, const uint8_t *restrict v1_seed) {
+  uintptr_t clv_scrub_s = clv_scrub_enter();
+  clv_s_tls13_server_key(v0_key, v1_seed);
+  clv_stack_scrub(CLV_SCRUB_LOW(), 65536u);
+  clv_scrub_leave(clv_scrub_s);
+}
 
 /* Flow function tls13_server_new */
-uint64_t tls13_server_new(uint8_t *restrict v0_st, uint64_t v1_st_len, uint8_t *restrict v2_wk, uint64_t v3_wk_len, uint8_t *restrict v4_ks, const uint8_t *restrict v5_entropy, uint64_t v6_entropy_len, const uint8_t *restrict v7_cert, uint64_t v8_cert_len, const uint8_t *restrict v9_key, uint64_t v10_groups) {
+uint64_t clv_s_tls13_server_new(uint8_t *restrict v0_st, uint64_t v1_st_len, uint8_t *restrict v2_wk, uint64_t v3_wk_len, uint8_t *restrict v4_ks, const uint8_t *restrict v5_entropy, uint64_t v6_entropy_len, const uint8_t *restrict v7_cert, uint64_t v8_cert_len, const uint8_t *restrict v9_key, uint64_t v10_groups) __attribute__((noinline, visibility("hidden")));
+uint64_t clv_s_tls13_server_new(uint8_t *restrict v0_st, uint64_t v1_st_len, uint8_t *restrict v2_wk, uint64_t v3_wk_len, uint8_t *restrict v4_ks, const uint8_t *restrict v5_entropy, uint64_t v6_entropy_len, const uint8_t *restrict v7_cert, uint64_t v8_cert_len, const uint8_t *restrict v9_key, uint64_t v10_groups) {
   bool v11_call = 0;
   bool v12_t = 0;
   bool v13_or = 0;
@@ -4386,6 +4477,7 @@ uint64_t tls13_server_new(uint8_t *restrict v0_st, uint64_t v1_st_len, uint8_t *
   _Alignas(1) uint8_t clv_stack0[32];
   _Alignas(8) uint8_t clv_stack1[136];
   (void)v2_wk;
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 32);
   v23_pk = clv_stack0;
   __builtin_memset(clv_stack1, 0, 136);
@@ -4615,9 +4707,18 @@ uint64_t tls13_server_new(uint8_t *restrict v0_st, uint64_t v1_st_len, uint8_t *
   L14_inl_115_exit:;
   return UINT64_C(0);
 }
+/* tls13_server_new: entry of a secret computation (SPEC-v1 §9.7) */
+uint64_t tls13_server_new(uint8_t *restrict v0_st, uint64_t v1_st_len, uint8_t *restrict v2_wk, uint64_t v3_wk_len, uint8_t *restrict v4_ks, const uint8_t *restrict v5_entropy, uint64_t v6_entropy_len, const uint8_t *restrict v7_cert, uint64_t v8_cert_len, const uint8_t *restrict v9_key, uint64_t v10_groups) {
+  uintptr_t clv_scrub_s = clv_scrub_enter();
+  uint64_t clv_r = clv_s_tls13_server_new(v0_st, v1_st_len, v2_wk, v3_wk_len, v4_ks, v5_entropy, v6_entropy_len, v7_cert, v8_cert_len, v9_key, v10_groups);
+  clv_stack_scrub(CLV_SCRUB_LOW(), 65536u);
+  clv_scrub_leave(clv_scrub_s);
+  return clv_r;
+}
 
 /* Flow function tls13_feed */
-uint64_t tls13_feed(uint8_t *restrict v0_st, uint64_t v1_st_len, uint8_t *restrict v2_wk, uint64_t v3_wk_len, uint8_t *restrict v4_ks, const uint8_t *restrict v5_input, uint64_t v6_input_len) {
+uint64_t clv_s_tls13_feed(uint8_t *restrict v0_st, uint64_t v1_st_len, uint8_t *restrict v2_wk, uint64_t v3_wk_len, uint8_t *restrict v4_ks, const uint8_t *restrict v5_input, uint64_t v6_input_len) __attribute__((noinline, visibility("hidden")));
+uint64_t clv_s_tls13_feed(uint8_t *restrict v0_st, uint64_t v1_st_len, uint8_t *restrict v2_wk, uint64_t v3_wk_len, uint8_t *restrict v4_ks, const uint8_t *restrict v5_input, uint64_t v6_input_len) {
   bool v7_call = 0;
   bool v8_t = 0;
   uint64_t v9_call = 0;
@@ -4629,6 +4730,7 @@ uint64_t tls13_feed(uint8_t *restrict v0_st, uint64_t v1_st_len, uint8_t *restri
   bool v23_and = 0;
   bool v24_t = 0;
   uint64_t v28_call = 0;
+  CLV_SCRUB_MARK();
   { /* block opt_inline_10_exit */
     { /* block opt_inline_18_exit */
       v22_t = v1_st_len >= UINT64_C(0x1e200);
@@ -4665,6 +4767,14 @@ uint64_t tls13_feed(uint8_t *restrict v0_st, uint64_t v1_st_len, uint8_t *restri
   v9_call = clv_f21_tls13__connFeed(v0_st, v1_st_len, v2_wk, v3_wk_len, v4_ks, ((uint8_t *)v5_input), v6_input_len);
   return v9_call;
 }
+/* tls13_feed: entry of a secret computation (SPEC-v1 §9.7) */
+uint64_t tls13_feed(uint8_t *restrict v0_st, uint64_t v1_st_len, uint8_t *restrict v2_wk, uint64_t v3_wk_len, uint8_t *restrict v4_ks, const uint8_t *restrict v5_input, uint64_t v6_input_len) {
+  uintptr_t clv_scrub_s = clv_scrub_enter();
+  uint64_t clv_r = clv_s_tls13_feed(v0_st, v1_st_len, v2_wk, v3_wk_len, v4_ks, v5_input, v6_input_len);
+  clv_stack_scrub(CLV_SCRUB_LOW(), 65536u);
+  clv_scrub_leave(clv_scrub_s);
+  return clv_r;
+}
 
 /* Flow function tls13_output */
 uint64_t tls13_output(uint8_t *restrict v0_st, uint64_t v1_st_len, const uint8_t *restrict v2_wk, uint64_t v3_wk_len, uint8_t *restrict v4_out, uint64_t v5_out_len) {
@@ -4700,6 +4810,7 @@ uint64_t tls13_output(uint8_t *restrict v0_st, uint64_t v1_st_len, const uint8_t
   bool v63_t = 0;
   (void)v40_call;
   (void)v2_wk;
+  CLV_SCRUB_MARK();
   { /* block opt_inline_9_exit */
     { /* block opt_inline_17_exit */
       v21_t = v1_st_len >= UINT64_C(0x1e200);
@@ -4819,6 +4930,7 @@ uint64_t tls13_pending(const uint8_t *restrict v0_st, uint64_t v1_st_len, const 
   bool v38_t = 0;
   uint64_t v42_call = 0;
   (void)v2_wk;
+  CLV_SCRUB_MARK();
   { /* block opt_inline_24_exit */
     { /* block opt_inline_32_exit */
       v36_t = v1_st_len >= UINT64_C(0x1e200);
@@ -4914,6 +5026,7 @@ uint64_t tls13_read(uint8_t *restrict v0_st, uint64_t v1_st_len, const uint8_t *
   bool v68_or = 0;
   uint64_t v70_t = 0;
   bool v71_t = 0;
+  CLV_SCRUB_MARK();
   { /* block opt_inline_9_exit */
     { /* block opt_inline_17_exit */
       v21_t = v1_st_len >= UINT64_C(0x1e200);
@@ -5033,7 +5146,8 @@ uint64_t tls13_read(uint8_t *restrict v0_st, uint64_t v1_st_len, const uint8_t *
 }
 
 /* Flow function tls13_write */
-uint64_t tls13_write(uint8_t *restrict v0_st, uint64_t v1_st_len, uint8_t *restrict v2_wk, uint64_t v3_wk_len, const uint8_t *restrict v4_ks, const uint8_t *restrict v5_msg, uint64_t v6_msg_len) {
+uint64_t clv_s_tls13_write(uint8_t *restrict v0_st, uint64_t v1_st_len, uint8_t *restrict v2_wk, uint64_t v3_wk_len, const uint8_t *restrict v4_ks, const uint8_t *restrict v5_msg, uint64_t v6_msg_len) __attribute__((noinline, visibility("hidden")));
+uint64_t clv_s_tls13_write(uint8_t *restrict v0_st, uint64_t v1_st_len, uint8_t *restrict v2_wk, uint64_t v3_wk_len, const uint8_t *restrict v4_ks, const uint8_t *restrict v5_msg, uint64_t v6_msg_len) {
   bool v7_call = 0;
   bool v8_t = 0;
   bool v9_call = 0;
@@ -5078,6 +5192,7 @@ uint64_t tls13_write(uint8_t *restrict v0_st, uint64_t v1_st_len, uint8_t *restr
   bool v86_and = 0;
   bool v87_t = 0;
   uint64_t v91_call = 0;
+  CLV_SCRUB_MARK();
   { /* block opt_inline_73_exit */
     { /* block opt_inline_81_exit */
       v85_t = v1_st_len >= UINT64_C(0x1e200);
@@ -5206,9 +5321,18 @@ uint64_t tls13_write(uint8_t *restrict v0_st, uint64_t v1_st_len, uint8_t *restr
   v15_call = clv_f22_tls13__connWrite(v0_st, v1_st_len, v2_wk, v3_wk_len, ((uint8_t *)v4_ks), ((uint8_t *)v5_msg), v6_msg_len);
   return v15_call;
 }
+/* tls13_write: entry of a secret computation (SPEC-v1 §9.7) */
+uint64_t tls13_write(uint8_t *restrict v0_st, uint64_t v1_st_len, uint8_t *restrict v2_wk, uint64_t v3_wk_len, const uint8_t *restrict v4_ks, const uint8_t *restrict v5_msg, uint64_t v6_msg_len) {
+  uintptr_t clv_scrub_s = clv_scrub_enter();
+  uint64_t clv_r = clv_s_tls13_write(v0_st, v1_st_len, v2_wk, v3_wk_len, v4_ks, v5_msg, v6_msg_len);
+  clv_stack_scrub(CLV_SCRUB_LOW(), 65536u);
+  clv_scrub_leave(clv_scrub_s);
+  return clv_r;
+}
 
 /* Flow function tls13_key_update */
-uint64_t tls13_key_update(uint8_t *restrict v0_st, uint64_t v1_st_len, uint8_t *restrict v2_wk, uint64_t v3_wk_len, uint8_t *restrict v4_ks, uint64_t v5_request) {
+uint64_t clv_s_tls13_key_update(uint8_t *restrict v0_st, uint64_t v1_st_len, uint8_t *restrict v2_wk, uint64_t v3_wk_len, uint8_t *restrict v4_ks, uint64_t v5_request) __attribute__((noinline, visibility("hidden")));
+uint64_t clv_s_tls13_key_update(uint8_t *restrict v0_st, uint64_t v1_st_len, uint8_t *restrict v2_wk, uint64_t v3_wk_len, uint8_t *restrict v4_ks, uint64_t v5_request) {
   bool v6_call = 0;
   bool v7_t = 0;
   bool v8_or = 0;
@@ -5292,6 +5416,7 @@ uint64_t tls13_key_update(uint8_t *restrict v0_st, uint64_t v1_st_len, uint8_t *
   uint64_t v163_p = 0;
   uint64_t v165_t = 0;
   uint64_t v169_call = 0;
+  CLV_SCRUB_MARK();
   { /* block opt_inline_115_exit */
     { /* block opt_inline_123_exit */
       v127_t = v1_st_len >= UINT64_C(0x1e200);
@@ -5547,9 +5672,18 @@ uint64_t tls13_key_update(uint8_t *restrict v0_st, uint64_t v1_st_len, uint8_t *
   }
   return UINT64_C(0);
 }
+/* tls13_key_update: entry of a secret computation (SPEC-v1 §9.7) */
+uint64_t tls13_key_update(uint8_t *restrict v0_st, uint64_t v1_st_len, uint8_t *restrict v2_wk, uint64_t v3_wk_len, uint8_t *restrict v4_ks, uint64_t v5_request) {
+  uintptr_t clv_scrub_s = clv_scrub_enter();
+  uint64_t clv_r = clv_s_tls13_key_update(v0_st, v1_st_len, v2_wk, v3_wk_len, v4_ks, v5_request);
+  clv_stack_scrub(CLV_SCRUB_LOW(), 65536u);
+  clv_scrub_leave(clv_scrub_s);
+  return clv_r;
+}
 
 /* Flow function tls13_close */
-uint64_t tls13_close(uint8_t *restrict v0_st, uint64_t v1_st_len, uint8_t *restrict v2_wk, uint64_t v3_wk_len, const uint8_t *restrict v4_ks) {
+uint64_t clv_s_tls13_close(uint8_t *restrict v0_st, uint64_t v1_st_len, uint8_t *restrict v2_wk, uint64_t v3_wk_len, const uint8_t *restrict v4_ks) __attribute__((noinline, visibility("hidden")));
+uint64_t clv_s_tls13_close(uint8_t *restrict v0_st, uint64_t v1_st_len, uint8_t *restrict v2_wk, uint64_t v3_wk_len, const uint8_t *restrict v4_ks) {
   bool v5_call = 0;
   bool v6_t = 0;
   bool v7_call = 0;
@@ -5582,6 +5716,7 @@ uint64_t tls13_close(uint8_t *restrict v0_st, uint64_t v1_st_len, uint8_t *restr
   bool v74_t = 0;
   uint64_t v80_call = 0;
   uint64_t v81_t = 0;
+  CLV_SCRUB_MARK();
   { /* block opt_inline_29_exit */
     { /* block opt_inline_37_exit */
       v41_t = v1_st_len >= UINT64_C(0x1e200);
@@ -5696,6 +5831,14 @@ uint64_t tls13_close(uint8_t *restrict v0_st, uint64_t v1_st_len, uint8_t *restr
   }
   return UINT64_C(0);
 }
+/* tls13_close: entry of a secret computation (SPEC-v1 §9.7) */
+uint64_t tls13_close(uint8_t *restrict v0_st, uint64_t v1_st_len, uint8_t *restrict v2_wk, uint64_t v3_wk_len, const uint8_t *restrict v4_ks) {
+  uintptr_t clv_scrub_s = clv_scrub_enter();
+  uint64_t clv_r = clv_s_tls13_close(v0_st, v1_st_len, v2_wk, v3_wk_len, v4_ks);
+  clv_stack_scrub(CLV_SCRUB_LOW(), 65536u);
+  clv_scrub_leave(clv_scrub_s);
+  return clv_r;
+}
 
 /* Flow function tls13_status */
 uint64_t tls13_status(const uint8_t *restrict v0_st, uint64_t v1_st_len, const uint8_t *restrict v2_wk, uint64_t v3_wk_len) {
@@ -5771,6 +5914,7 @@ uint64_t tls13_status(const uint8_t *restrict v0_st, uint64_t v1_st_len, const u
   bool v141_t = 0;
   uint64_t v145_call = 0;
   (void)v2_wk;
+  CLV_SCRUB_MARK();
   { /* block opt_inline_127_exit */
     { /* block opt_inline_135_exit */
       v139_t = v1_st_len >= UINT64_C(0x1e200);
@@ -6009,6 +6153,7 @@ void clv_f16_tls13__aead__xorPart(uint8_t *restrict v0_o, uint64_t v1_o_len, con
   uint8_t v62_ld = 0;
   uint8_t v64_ld = 0;
   uint8_t v65_t = 0;
+  CLV_SCRUB_MARK();
   v6_t = v3_inp_len != v1_o_len;
   if (v6_t) {
     v7_or = 1u;
@@ -6230,6 +6375,7 @@ struct clv_ret_u64_u64_u64 clv_f17_tls13__aead__polyPadded(uint64_t v0_h0, uint6
   uint64_t v150_t = 0;
   uint64_t v151_t = 0;
   _Alignas(1) uint8_t clv_stack0[16];
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 16);
   v17_b = clv_stack0;
   { /* block inl_30_exit */
@@ -10767,6 +10913,7 @@ void clv_f18_tls13__aeadSeal(uint8_t *restrict v0_ct, uint64_t v1_ct_len, uint8_
   _Alignas(1) uint8_t clv_stack2[256];
   _Alignas(1) uint8_t clv_stack3[576];
   (void)v5133_pr;
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 64);
   v177_st = clv_stack0;
   __builtin_memset(clv_stack1, 0, 64);
@@ -20158,6 +20305,7 @@ bool clv_f19_tls13__aeadOpen(uint8_t *restrict v0_pt, uint64_t v1_pt_len, const 
   _Alignas(4) uint8_t clv_stack1[64];
   _Alignas(1) uint8_t clv_stack2[256];
   (void)v3946_pr;
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 64);
   v173_st = clv_stack0;
   __builtin_memset(clv_stack1, 0, 64);
@@ -24774,7 +24922,7 @@ bool clv_f19_tls13__aeadOpen(uint8_t *restrict v0_pt, uint64_t v1_pt_len, const 
   v168_t = v164_t | v167_t;
   v169_t = v168_t != UINT64_C(0);
   if (v169_t) {
-    { size_t clv_n = (size_t)v1_pt_len; if (clv_n > 0) __builtin_memset(v0_pt, (int)0u, clv_n); }
+    { size_t clv_n = (size_t)v1_pt_len; if (clv_n > 0) __builtin_memset(v0_pt, (uint8_t)0u, clv_n); }
     return 0u;
   }
   return 1u;
@@ -24946,6 +25094,7 @@ uint64_t clv_f20_tls13__conn__processHandshake(uint8_t *restrict v0_st, uint64_t
   bool v269_call = 0;
   bool v270_t = 0;
   (void)v31_call;
+  CLV_SCRUB_MARK();
   v5_guard = UINT64_C(0);
   v6_first = 1u;
   { /* block while_end0 */
@@ -25763,6 +25912,7 @@ uint64_t clv_f21_tls13__connFeed(uint8_t *restrict v0_st, uint64_t v1_st_len, ui
   (void)v359_call;
   (void)v399_call;
   (void)v704_call;
+  CLV_SCRUB_MARK();
   v7_used = UINT64_C(0);
   v8_guard = UINT64_C(0);
   v9_first = 1u;
@@ -26861,6 +27011,7 @@ uint64_t clv_f22_tls13__connWrite(uint8_t *restrict v0_st, uint64_t v1_st_len, u
   uint64_t v95_t = 0;
   bool v96_t = 0;
   uint8_t *v100_p = 0;
+  CLV_SCRUB_MARK();
   v7_used = UINT64_C(0);
   v8_guard = UINT64_C(0);
   v9_first = 1u;
@@ -27029,6 +27180,7 @@ void clv_f23_tls13__feCarryWide(uint8_t *restrict v0_sret, clv_u128 v1_c0, clv_u
   uint64_t v28_t = 0;
   uint64_t v29_t = 0;
   uint64_t v30_t = 0;
+  CLV_SCRUB_MARK();
   v6_t = v1_c0 >> ((unsigned)(((clv_u128)UINT64_C(51))) & 127u);
   v16_t = (uint64_t)v1_c0;
   v7_t = v2_c1 + v6_t;
@@ -27232,6 +27384,7 @@ void clv_f24_tls13__ed25519__feMul(uint8_t *restrict v0_sret, uint8_t *restrict 
   uint64_t v174_t = 0;
   uint64_t v175_t = 0;
   uint64_t v176_t = 0;
+  CLV_SCRUB_MARK();
   v3_ld = clv_ld64(v2_b + 8u);
   v5_ld = clv_ld64(v2_b + 16u);
   v7_ld = clv_ld64(v2_b + 24u);
@@ -27527,6 +27680,7 @@ void clv_f25_tls13__ed25519__feSq(uint8_t *restrict v0_sret, uint8_t *restrict v
   uint64_t v118_t = 0;
   uint64_t v119_t = 0;
   uint64_t v120_t = 0;
+  CLV_SCRUB_MARK();
   v2_ld = clv_ld64(v1_a + 24u);
   v4_ld = clv_ld64(v1_a + 32u);
   v6_ld = clv_ld64(v1_a);
@@ -27890,6 +28044,7 @@ void clv_f26_tls13__feSqN(uint8_t *restrict v0_sret, uint8_t *restrict v1_a, uin
   _Alignas(8) uint8_t clv_stack1[40];
   _Alignas(8) uint8_t clv_stack2[40];
   _Alignas(8) uint8_t clv_stack3[40];
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 40);
   v3_r = clv_stack0;
   __builtin_memset(clv_stack1, 0, 40);
@@ -30335,6 +30490,7 @@ void clv_f27_tls13__ed25519__feInvert(uint8_t *restrict v0_sret, uint8_t *restri
   _Alignas(8) uint8_t clv_stack40[40];
   _Alignas(8) uint8_t clv_stack41[40];
   _Alignas(8) uint8_t clv_stack42[40];
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 40);
   v2_z2 = clv_stack0;
   __builtin_memset(clv_stack1, 0, 40);
@@ -32785,6 +32941,7 @@ void clv_f28_tls13__ed25519__feToBytes(uint8_t *restrict v0_out, uint8_t *restri
   uint64_t v82_scalar_8 = 0;
   uint64_t v83_scalar_0 = 0;
   _Alignas(8) uint8_t clv_stack0[40];
+  CLV_SCRUB_MARK();
   v79_scalar_32 = UINT64_C(0);
   v80_scalar_24 = UINT64_C(0);
   v81_scalar_16 = UINT64_C(0);
@@ -32899,6 +33056,7 @@ bool clv_f29_tls13__feEq(uint8_t *restrict v0_a, uint8_t *restrict v1_b) {
   _Alignas(1) uint8_t clv_stack1[32];
   _Alignas(8) uint8_t clv_stack2[40];
   _Alignas(8) uint8_t clv_stack3[40];
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 32);
   v2_x = clv_stack0;
   __builtin_memset(clv_stack1, 0, 32);
@@ -35101,6 +35259,7 @@ void clv_f30_tls13__fePow22523(uint8_t *restrict v0_sret, uint8_t *restrict v1_z
   _Alignas(8) uint8_t clv_stack40[40];
   _Alignas(8) uint8_t clv_stack41[40];
   _Alignas(8) uint8_t clv_stack42[40];
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 40);
   v2_z2 = clv_stack0;
   __builtin_memset(clv_stack1, 0, 40);
@@ -37477,6 +37636,7 @@ void clv_f31_tls13__feLoad(uint8_t *restrict v0_sret, const uint8_t *restrict v1
   uint64_t v4_ld = 0;
   uint64_t v5_ld = 0;
   uint64_t v6_ld = 0;
+  CLV_SCRUB_MARK();
   v2_ld = clv_ld64(((uint8_t *)v1_a));
   v3_ld = clv_ld64(((uint8_t *)v1_a) + 8u);
   v4_ld = clv_ld64(((uint8_t *)v1_a) + 16u);
@@ -37538,6 +37698,7 @@ void clv_f32_tls13__scCondSubL(uint8_t *restrict v0_sret, uint8_t *restrict v1_a
   (void)v19_pr;
   (void)v23_pr;
   (void)v43_pr;
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 32);
   v2_cpy = clv_stack0;
   __builtin_memset(clv_stack1, 0, 32);
@@ -37706,6 +37867,7 @@ void clv_f33_tls13__scMulC(uint8_t *restrict v0_sret, uint8_t *restrict v1_h) {
   clv_u128 v128_t = 0;
   uint64_t v129_t = 0;
   _Alignas(8) uint8_t clv_stack0[64];
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 64);
   v2_r = clv_stack0;
   v5_tls13__SC_L = (uint8_t *)clv_d0_tls13__SC_L;
@@ -38054,6 +38216,7 @@ void clv_f34_tls13__scReduce(uint8_t *restrict v0_sret, uint8_t *restrict v1_x) 
   (void)v152_pr;
   (void)v178_pr;
   (void)v204_pr;
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 64);
   v2_y1 = clv_stack0;
   __builtin_memset(clv_stack1, 0, 40);
@@ -45522,6 +45685,7 @@ void clv_f35_tls13__edDoubleScalarMul(uint8_t *restrict v0_sret, uint8_t *restri
   _Alignas(8) uint8_t clv_stack546[160];
   _Alignas(8) uint8_t clv_stack547[120];
   _Alignas(8) uint8_t clv_stack548[160];
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 40);
   v105_x = clv_stack0;
   __builtin_memset(clv_stack1, 0, 40);
@@ -57198,6 +57362,7 @@ void clv_f36_tls13__ed25519__edDecodePoint(uint8_t *restrict v0_sret, const uint
   _Alignas(8) uint8_t clv_stack41[40];
   _Alignas(8) uint8_t clv_stack42[40];
   _Alignas(8) uint8_t clv_stack43[40];
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 40);
   v154_cpy = clv_stack0;
   __builtin_memset(clv_stack1, 0, 40);
@@ -59969,6 +60134,7 @@ void clv_f37_tls13__edEncode(uint8_t *restrict v0_out, uint8_t *restrict v1_p) {
   _Alignas(8) uint8_t clv_stack6[40];
   _Alignas(8) uint8_t clv_stack7[40];
   _Alignas(8) uint8_t clv_stack8[40];
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 40);
   v2_zinv = clv_stack0;
   __builtin_memset(clv_stack1, 0, 40);
@@ -60608,6 +60774,7 @@ void clv_f38_tls13__ed25519__edSignaturePoint(uint8_t *restrict v0_sret, uint8_t
   _Alignas(8) uint8_t clv_stack9[40];
   _Alignas(8) uint8_t clv_stack10[40];
   _Alignas(8) uint8_t clv_stack11[32];
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 40);
   v30_cpy = clv_stack0;
   __builtin_memset(clv_stack1, 0, 40);
@@ -60957,6 +61124,7 @@ bool clv_f39_tls13__ed25519__edVerifyEncoded(const uint8_t *restrict v0_pk, cons
   (void)v39_pr;
   (void)v43_pr;
   (void)v47_pr;
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 32);
   v5_s = clv_stack0;
   __builtin_memset(clv_stack1, 0, 32);
@@ -63680,6 +63848,7 @@ void clv_f40_tls13__edbase__addDigit(uint8_t *restrict v0_sret, uint8_t *restric
   _Alignas(8) uint8_t clv_stack94[40];
   _Alignas(8) uint8_t clv_stack95[40];
   _Alignas(8) uint8_t clv_stack96[40];
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 40);
   v9_one = clv_stack0;
   __builtin_memset(clv_stack1, 0, 40);
@@ -67131,6 +67300,7 @@ void clv_f41_tls13__edMulBase(uint8_t *restrict v0_sret, uint8_t *restrict v1_k)
   _Alignas(8) uint8_t clv_stack17[160];
   _Alignas(8) uint8_t clv_stack18[160];
   _Alignas(8) uint8_t clv_stack19[160];
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 512);
   v2_e = clv_stack0;
   __builtin_memset(clv_stack1, 0, 40);
@@ -67556,6 +67726,7 @@ void clv_f42_tls13__x25519Base(uint8_t *restrict v0_out, const uint8_t *restrict
   _Alignas(8) uint8_t clv_stack9[40];
   _Alignas(1) uint8_t clv_stack10[32];
   _Alignas(8) uint8_t clv_stack11[40];
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 32);
   v2_c = clv_stack0;
   __builtin_memset(clv_stack1, 0, 160);
@@ -67901,6 +68072,7 @@ uint64_t clv_f43_tls13__put8(uint8_t *restrict v0_wk, uint64_t v1_wk_len, uint64
   uint64_t v4_t = 0;
   bool v9_t = 0;
   uint8_t v11_t = 0;
+  CLV_SCRUB_MARK();
   { /* block inl_5_exit */
     v9_t = v2_p < v1_wk_len;
     if (v9_t) {
@@ -67924,6 +68096,7 @@ uint64_t clv_f44_tls13__put16(uint8_t *restrict v0_wk, uint64_t v1_wk_len, uint6
   uint64_t v14_t = 0;
   uint16_t v15_t = 0;
   uint16_t v19_bsw = 0;
+  CLV_SCRUB_MARK();
   { /* block inl_5_exit */
     v9_t = v2_p <= v1_wk_len;
     if (v9_t) {
@@ -67962,6 +68135,7 @@ uint64_t clv_f45_tls13__put24(uint8_t *restrict v0_wk, uint64_t v1_wk_len, uint6
   uint8_t v29_t = 0;
   bool v34_t = 0;
   uint8_t v36_t = 0;
+  CLV_SCRUB_MARK();
   { /* block inl_5_exit */
     v9_t = v3_v >> ((unsigned)(UINT64_C(16)) & 63u);
     v10_t = v9_t & UINT64_C(255);
@@ -68017,6 +68191,7 @@ uint64_t clv_f46_tls13__putSt(uint8_t *restrict v0_wk, uint64_t v1_wk_len, uint6
   uint64_t v25_t = 0;
   bool v26_t = 0;
   uint8_t *v30_p = 0;
+  CLV_SCRUB_MARK();
   { /* block opt_inline_9_exit */
     v16_t = v2_p > v1_wk_len;
     if (v16_t) {
@@ -68135,6 +68310,7 @@ uint64_t clv_f47_tls13__handshake__extCheck(const uint8_t *restrict v0_st, uint6
   uint16_t v147_ld = 0;
   uint16_t v148_bsw = 0;
   uint64_t v149_t = 0;
+  CLV_SCRUB_MARK();
   v4_q = v2_p;
   v5_n = UINT64_C(0);
   v6_first = 1u;
@@ -68365,6 +68541,7 @@ bool clv_f48_tls13__sendFlight(uint8_t *restrict v0_st, uint64_t v1_st_len, uint
   bool v26_t = 0;
   uint64_t v27_t = 0;
   bool v36_t = 0;
+  CLV_SCRUB_MARK();
   v7_t = v5_n > UINT64_C(16895);
   if (v7_t) {
     return 0u;
@@ -69016,6 +69193,7 @@ uint64_t clv_f49_tls13__handshake__clientServerHello(uint8_t *restrict v0_st, ui
   (void)v1032_call;
   (void)v1051_call;
   (void)v1079_call;
+  CLV_SCRUB_MARK();
   v7_t = v5_m + UINT64_C(4);
   v12_tls13__HRR_RANDOM = (uint8_t *)clv_d25_tls13__HRR_RANDOM;
   v108_tls13__handshake__DOWNGRADE = (uint8_t *)clv_d9_tls13__handshake__DOWNGRADE;
@@ -70803,6 +70981,7 @@ uint64_t clv_f50_tls13__handshake__clientEncryptedExtensions(uint8_t *restrict v
   uint16_t v181_ld = 0;
   uint16_t v182_bsw = 0;
   uint64_t v183_t = 0;
+  CLV_SCRUB_MARK();
   v4_t = v2_m + UINT64_C(4);
   v6_t = v3_ml < UINT64_C(2);
   v5_t = v4_t + v3_ml;
@@ -71171,6 +71350,7 @@ uint64_t clv_f51_tls13__handshake__clientCertificateRequest(uint8_t *restrict v0
   uint16_t v182_bsw = 0;
   uint64_t v183_t = 0;
   (void)v48_call;
+  CLV_SCRUB_MARK();
   v4_t = v2_m + UINT64_C(4);
   v6_t = v3_ml < UINT64_C(1);
   v5_t = v4_t + v3_ml;
@@ -71604,6 +71784,7 @@ uint64_t clv_f52_tls13__handshake__clientCertificate(uint8_t *restrict v0_st, ui
   _Alignas(8) uint8_t clv_stack0[136];
   _Alignas(8) uint8_t clv_stack1[136];
   (void)v110_call;
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 136);
   v63_leaf = clv_stack0;
   __builtin_memset(clv_stack1, 0, 136);
@@ -72070,6 +72251,7 @@ void clv_f53_tls13__handshake__signedContent(const uint8_t *restrict v0_st, uint
   bool v51_t = 0;
   uint8_t v53_t = 0;
   _Alignas(1) uint8_t clv_stack0[32];
+  CLV_SCRUB_MARK();
   v13_tls13__CV_SERVER = (uint8_t *)clv_d26_tls13__CV_SERVER;
   v15_tls13__CV_CLIENT = (uint8_t *)clv_d27_tls13__CV_CLIENT;
   __builtin_memset(clv_stack0, 0, 32);
@@ -72372,6 +72554,7 @@ uint64_t clv_f54_tls13__handshake__clientCertificateVerify(uint8_t *restrict v0_
   _Alignas(1) uint8_t clv_stack4[32];
   _Alignas(1) uint8_t clv_stack5[32];
   _Alignas(1) uint8_t clv_stack6[1];
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 32);
   v31_pk = clv_stack0;
   __builtin_memset(clv_stack1, 0, 64);
@@ -72911,6 +73094,7 @@ bool clv_f55_tls13__handshake__finishedOk(const uint8_t *restrict v0_st, uint64_
   uint64_t v27_t = 0;
   _Alignas(1) uint8_t clv_stack0[32];
   _Alignas(1) uint8_t clv_stack1[32];
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 32);
   v5_h = clv_stack0;
   __builtin_memset(clv_stack1, 0, 32);
@@ -72988,6 +73172,7 @@ uint64_t clv_f56_tls13__handshake__putFinished(const uint8_t *restrict v0_st, ui
   _Alignas(1) uint8_t clv_stack0[32];
   _Alignas(1) uint8_t clv_stack1[32];
   (void)v9_call;
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 32);
   v7_h = clv_stack0;
   __builtin_memset(clv_stack1, 0, 32);
@@ -73550,6 +73735,7 @@ uint64_t clv_f57_tls13__handshake__serverClientHello(uint8_t *restrict v0_st, ui
   uint64_t v759_t = 0;
   (void)v257_call;
   (void)v258_call;
+  CLV_SCRUB_MARK();
   { /* block inl_267_exit */
     { /* block inl_271_exit */
       v274_t = UINT64_C(16) <= v1_st_len;
@@ -74847,6 +75033,7 @@ uint64_t clv_f58_tls13__handshake__putServerHelloHead(const uint8_t *restrict v0
   uint64_t v174_t = 0;
   bool v175_t = 0;
   uint8_t *v179_p = 0;
+  CLV_SCRUB_MARK();
   v6_t = v5_lenAt + UINT64_C(3);
   { /* block inl_21_exit */
     { /* block inl_26_exit */
@@ -75407,6 +75594,7 @@ uint64_t clv_f59_tls13__handshake__serverFlight(uint8_t *restrict v0_st, uint64_
   _Alignas(1) uint8_t clv_stack0[32];
   _Alignas(1) uint8_t clv_stack1[32];
   _Alignas(1) uint8_t clv_stack2[64];
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 32);
   v58_seed = clv_stack0;
   __builtin_memset(clv_stack1, 0, 32);
@@ -76535,6 +76723,7 @@ bool clv_f60_tls13__sendKeyUpdate(uint8_t *restrict v0_st, uint64_t v1_st_len, u
   bool v104_and = 0;
   uint64_t v106_t = 0;
   bool v107_t = 0;
+  CLV_SCRUB_MARK();
   { /* block inl_17_exit */
     { /* block inl_22_exit */
       v26_t = UINT64_C(16896) < v3_wk_len;
@@ -76714,6 +76903,7 @@ bool clv_f61_tls13__accepts(uint64_t v0_phase, uint64_t v1_t, bool v2_client) {
   bool v46_t = 0;
   bool v47_and = 0;
   bool v48_t = 0;
+  CLV_SCRUB_MARK();
   v3_t = v0_phase == UINT64_C(8);
   if (v3_t) {
     v5_t = v1_t == UINT64_C(24);
@@ -77087,6 +77277,7 @@ uint64_t clv_f62_tls13__hash__absorb256(uint8_t *restrict v0_st, uint8_t *restri
   clv_v4u32 v307_call = {0};
   clv_v4u32 v313_pr = {0};
   clv_v4u32 v314_pr = {0};
+  CLV_SCRUB_MARK();
   v5_t = v2_used >= UINT64_C(64);
   if (v5_t) {
     return UINT64_C(0);
@@ -77669,6 +77860,7 @@ void clv_f63_tls13__hash__pad256(uint8_t *restrict v0_st, uint8_t *restrict v1_p
   clv_v4u32 v262_call = {0};
   clv_v4u32 v268_pr = {0};
   clv_v4u32 v269_pr = {0};
+  CLV_SCRUB_MARK();
   v4_t = v2_used >= UINT64_C(64);
   if (v4_t) {
     return;
@@ -77824,7 +78016,7 @@ void clv_f63_tls13__hash__pad256(uint8_t *restrict v0_st, uint8_t *restrict v1_p
       goto L2_opt_inline_12_exit;
     }
     L2_opt_inline_12_exit:;
-    { size_t clv_n = (size_t)UINT64_C(64); if (clv_n > 0) __builtin_memset(v1_p, (int)0u, clv_n); }
+    { size_t clv_n = (size_t)UINT64_C(64); if (clv_n > 0) __builtin_memset(v1_p, (uint8_t)0u, clv_n); }
   }
   v10_t = v3_total << ((unsigned)(UINT64_C(3)) & 63u);
   v11_bsw = __builtin_bswap64(v10_t);
@@ -78003,6 +78195,7 @@ void clv_f64_tls13__thUpdate(uint8_t *restrict v0_c, const uint8_t *restrict v1_
   _Alignas(4) uint8_t clv_stack0[32];
   _Alignas(1) uint8_t clv_stack1[64];
   (void)v24_call;
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 32);
   v3_st = clv_stack0;
   __builtin_memset(clv_stack1, 0, 64);
@@ -78108,6 +78301,7 @@ void clv_f65_tls13__thFinal(const uint8_t *restrict v0_c, uint8_t *restrict v1_o
   uint32_t v54_field_28 = 0;
   _Alignas(4) uint8_t clv_stack0[32];
   _Alignas(1) uint8_t clv_stack1[64];
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 32);
   v2_st = clv_stack0;
   __builtin_memset(clv_stack1, 0, 64);
@@ -78203,6 +78397,7 @@ void clv_f66_tls13__sha256Pub(uint8_t *restrict v0_out, const uint8_t *restrict 
   uint32_t v34_bsw = 0;
   _Alignas(4) uint8_t clv_stack0[32];
   _Alignas(1) uint8_t clv_stack1[64];
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 32);
   v5_st = clv_stack0;
   v6_tls13__hash__H256 = (uint8_t *)clv_d10_tls13__hash__H256;
@@ -78283,6 +78478,7 @@ uint64_t clv_f67_tls13__hash__absorb512(uint8_t *restrict v0_st, uint8_t *restri
   bool v52_t = 0;
   uint64_t v54_t = 0;
   uint8_t v56_ld = 0;
+  CLV_SCRUB_MARK();
   v5_t = v2_used >= UINT64_C(128);
   if (v5_t) {
     return UINT64_C(0);
@@ -78431,6 +78627,7 @@ void clv_f68_tls13__sha512Pub(uint8_t *restrict v0_out, const uint8_t *restrict 
   uint64_t v48_bsw = 0;
   _Alignas(8) uint8_t clv_stack0[64];
   _Alignas(1) uint8_t clv_stack1[128];
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 64);
   v7_st = clv_stack0;
   v8_tls13__hash__H512 = (uint8_t *)clv_d11_tls13__hash__H512;
@@ -78464,7 +78661,7 @@ void clv_f68_tls13__sha512Pub(uint8_t *restrict v0_out, const uint8_t *restrict 
   v20_t = v12_call >= UINT64_C(112);
   if (v20_t) {
     clv_f211_crypto__sha512CompressHw(v7_st, v9_p);
-    { size_t clv_n = (size_t)UINT64_C(128); if (clv_n > 0) __builtin_memset(v9_p, (int)0u, clv_n); }
+    { size_t clv_n = (size_t)UINT64_C(128); if (clv_n > 0) __builtin_memset(v9_p, (uint8_t)0u, clv_n); }
   }
   v21_t = v14_t >> ((unsigned)(UINT64_C(61)) & 63u);
   v23_t = v14_t << ((unsigned)(UINT64_C(3)) & 63u);
@@ -78545,6 +78742,7 @@ void clv_f69_tls13__hmacKey(uint8_t *restrict v0_sret, const uint8_t *restrict v
   _Alignas(1) uint8_t clv_stack2[64];
   _Alignas(4) uint8_t clv_stack3[32];
   _Alignas(4) uint8_t clv_stack4[32];
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 64);
   v3_k = clv_stack0;
   __builtin_memset(clv_stack1, 0, 32);
@@ -78705,6 +78903,7 @@ void clv_f70_tls13__hmacWith(uint8_t *restrict v0_out, const uint8_t *restrict v
   _Alignas(4) uint8_t clv_stack0[32];
   _Alignas(1) uint8_t clv_stack1[32];
   _Alignas(4) uint8_t clv_stack2[32];
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 32);
   v4_st = clv_stack0;
   __builtin_memset(clv_stack1, 0, 32);
@@ -78779,6 +78978,7 @@ void clv_f70_tls13__hmacWith(uint8_t *restrict v0_out, const uint8_t *restrict v
 void clv_f71_tls13__hmac(uint8_t *restrict v0_out, const uint8_t *restrict v1_key, uint64_t v2_key_len, const uint8_t *restrict v3_msg, uint64_t v4_msg_len) {
   uint8_t *v5_k = 0;
   _Alignas(4) uint8_t clv_stack0[64];
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 64);
   v5_k = clv_stack0;
   clv_f69_tls13__hmacKey(v5_k, ((uint8_t *)v1_key), v2_key_len);
@@ -78826,6 +79026,7 @@ bool clv_f72_tls13__hkdfExpandWith(uint8_t *restrict v0_out, uint64_t v1_out_len
   uint64_t v59_t = 0;
   _Alignas(1) uint8_t clv_stack0[547];
   _Alignas(1) uint8_t clv_stack1[32];
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 547);
   v9_msg = clv_stack0;
   __builtin_memset(clv_stack1, 0, 32);
@@ -78949,6 +79150,7 @@ bool clv_f73_tls13__expandLabel(uint8_t *restrict v0_out, uint64_t v1_out_len, c
   uint8_t *v13_k = 0;
   bool v14_call = 0;
   _Alignas(4) uint8_t clv_stack0[64];
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 64);
   v13_k = clv_stack0;
   v8_t = v5_label_len > UINT64_C(249);
@@ -79014,6 +79216,7 @@ bool clv_f74_tls13__expandLabelWith(uint8_t *restrict v0_out, uint64_t v1_out_le
   uint64_t v64_ite = 0;
   bool v69_call = 0;
   _Alignas(1) uint8_t clv_stack0[514];
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 514);
   v12_info = clv_stack0;
   v20_tls13__hkdf__TLS13_PREFIX = (uint8_t *)clv_d21_tls13__hkdf__TLS13_PREFIX;
@@ -79118,6 +79321,7 @@ void clv_f75_tls13__kex__ks32(uint8_t *restrict v0_out, const uint8_t *restrict 
   uint8_t v7_ite = 0;
   uint64_t v8_t = 0;
   uint8_t v10_ld = 0;
+  CLV_SCRUB_MARK();
   v3_i = UINT64_C(0);
   { /* block for_end0 */
     L1_for1:; /* loop for1 */
@@ -79172,6 +79376,7 @@ bool clv_f76_tls13__kex__x25519Shared(const uint8_t *restrict v0_st, uint64_t v1
   _Alignas(1) uint8_t clv_stack0[32];
   _Alignas(1) uint8_t clv_stack1[32];
   _Alignas(1) uint8_t clv_stack2[32];
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 32);
   v5_priv = clv_stack0;
   __builtin_memset(clv_stack1, 0, 32);
@@ -79261,6 +79466,7 @@ void clv_f77_tls13__kexClientX25519(uint8_t *restrict v0_st, uint64_t v1_st_len,
   uint8_t v17_t = 0;
   _Alignas(1) uint8_t clv_stack0[32];
   _Alignas(1) uint8_t clv_stack1[32];
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 32);
   v3_priv = clv_stack0;
   __builtin_memset(clv_stack1, 0, 32);
@@ -79316,6 +79522,7 @@ void clv_f78_tls13__kexClientMlkem(uint8_t *restrict v0_st, uint64_t v1_st_len, 
   _Alignas(1) uint8_t clv_stack1[32];
   _Alignas(1) uint8_t clv_stack2[1184];
   _Alignas(1) uint8_t clv_stack3[2400];
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 32);
   v3_d = clv_stack0;
   __builtin_memset(clv_stack1, 0, 32);
@@ -79414,6 +79621,7 @@ uint64_t clv_f79_tls13__kexClientFinish(uint8_t *restrict v0_st, uint64_t v1_st_
   _Alignas(1) uint8_t clv_stack0[1088];
   _Alignas(1) uint8_t clv_stack1[2400];
   _Alignas(1) uint8_t clv_stack2[32];
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 1088);
   v13_ct = clv_stack0;
   __builtin_memset(clv_stack1, 0, 2400);
@@ -79617,6 +79825,7 @@ uint64_t clv_f80_tls13__kexServer(uint8_t *restrict v0_st, uint64_t v1_st_len, u
   _Alignas(1) uint8_t clv_stack3[32];
   _Alignas(1) uint8_t clv_stack4[1088];
   _Alignas(1) uint8_t clv_stack5[32];
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 32);
   v6_priv = clv_stack0;
   __builtin_memset(clv_stack1, 0, 32);
@@ -79839,6 +80048,7 @@ void clv_f81_tls13__thReset(uint8_t *restrict v0_st, uint64_t v1_st_len) {
   uint32_t v25_ld = 0;
   uint32_t v27_ld = 0;
   _Alignas(1) uint8_t clv_stack0[104];
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 104);
   v2_c = clv_stack0;
   { /* block opt_inline_10_exit */
@@ -79882,6 +80092,7 @@ void clv_f82_tls13__keysched__thLoad(uint8_t *restrict v0_c, const uint8_t *rest
   uint64_t v12_ite = 0;
   uint8_t v14_ld = 0;
   uint64_t v15_t = 0;
+  CLV_SCRUB_MARK();
   v3_i = UINT64_C(0);
   { /* block for_end0 */
     L1_for1:; /* loop for1 */
@@ -79921,6 +80132,7 @@ void clv_f83_tls13__keysched__thStore(uint8_t *restrict v0_st, uint64_t v1_st_le
   uint64_t v7_t = 0;
   bool v12_t = 0;
   uint8_t v14_t = 0;
+  CLV_SCRUB_MARK();
   v3_i = UINT64_C(0);
   { /* block for_end0 */
     L1_for1:; /* loop for1 */
@@ -79956,6 +80168,7 @@ void clv_f84_tls13__thAddSt(uint8_t *restrict v0_st, uint64_t v1_st_len, uint64_
   uint8_t *v9_c = 0;
   uint8_t *v13_p = 0;
   _Alignas(1) uint8_t clv_stack0[104];
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 104);
   v9_c = clv_stack0;
   v4_t = v2_at > v1_st_len;
@@ -79986,6 +80199,7 @@ void clv_f85_tls13__thAddWk(uint8_t *restrict v0_st, uint64_t v1_st_len, const u
   uint8_t *v11_c = 0;
   uint8_t *v15_p = 0;
   _Alignas(1) uint8_t clv_stack0[104];
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 104);
   v11_c = clv_stack0;
   v6_t = v4_at > v3_wk_len;
@@ -80011,6 +80225,7 @@ void clv_f85_tls13__thAddWk(uint8_t *restrict v0_st, uint64_t v1_st_len, const u
 void clv_f86_tls13__thHash(uint8_t *restrict v0_out, const uint8_t *restrict v1_st, uint64_t v2_st_len) {
   uint8_t *v3_c = 0;
   _Alignas(1) uint8_t clv_stack0[104];
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 104);
   v3_c = clv_stack0;
   __builtin_memset(v3_c, 0, 104);
@@ -80036,6 +80251,7 @@ void clv_f87_tls13__thHrrRestart(uint8_t *restrict v0_st, uint64_t v1_st_len) {
   _Alignas(1) uint8_t clv_stack0[32];
   _Alignas(1) uint8_t clv_stack1[104];
   _Alignas(1) uint8_t clv_stack2[4];
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 32);
   v2_h = clv_stack0;
   __builtin_memset(clv_stack1, 0, 104);
@@ -80086,6 +80302,7 @@ void clv_f88_tls13__keysched__ksGet(uint8_t *restrict v0_out, const uint8_t *res
   uint8_t v7_ite = 0;
   uint64_t v8_t = 0;
   uint8_t v10_ld = 0;
+  CLV_SCRUB_MARK();
   v3_i = UINT64_C(0);
   { /* block for_end0 */
     L1_for1:; /* loop for1 */
@@ -80118,6 +80335,7 @@ void clv_f89_tls13__keysched__ksPut(uint8_t *restrict v0_ks, uint64_t v1_at, con
   bool v6_t = 0;
   uint64_t v7_t = 0;
   uint8_t v9_ld = 0;
+  CLV_SCRUB_MARK();
   v3_i = UINT64_C(0);
   { /* block for_end0 */
     L1_for1:; /* loop for1 */
@@ -80206,6 +80424,7 @@ bool clv_f90_tls13__keyHandshake(const uint8_t *restrict v0_st, uint64_t v1_st_l
   _Alignas(1) uint8_t clv_stack5[32];
   _Alignas(1) uint8_t clv_stack6[32];
   _Alignas(1) uint8_t clv_stack7[32];
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 64);
   v7_shared = clv_stack0;
   __builtin_memset(clv_stack1, 0, 32);
@@ -80389,6 +80608,7 @@ bool clv_f91_tls13__keyApplication(const uint8_t *restrict v0_st, uint64_t v1_st
   _Alignas(1) uint8_t clv_stack1[32];
   _Alignas(4) uint8_t clv_stack2[64];
   _Alignas(1) uint8_t clv_stack3[32];
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 32);
   v3_ms = clv_stack0;
   __builtin_memset(clv_stack1, 0, 32);
@@ -80441,6 +80661,7 @@ bool clv_f92_tls13__finishedMac(uint8_t *restrict v0_out, const uint8_t *restric
   _Alignas(1) uint8_t clv_stack0[32];
   _Alignas(1) uint8_t clv_stack1[32];
   _Alignas(1) uint8_t clv_stack2[1];
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 32);
   v4_b = clv_stack0;
   __builtin_memset(clv_stack1, 0, 32);
@@ -80465,6 +80686,7 @@ uint64_t clv_f93_tls13__rd8(const uint8_t *restrict v0_b, uint64_t v1_b_len, uin
   uint64_t v4_ite = 0;
   uint8_t v6_ld = 0;
   uint64_t v7_t = 0;
+  CLV_SCRUB_MARK();
   v3_t = v2_at < v1_b_len;
   if (v3_t) {
     v6_ld = clv_ld8(((uint8_t *)v0_b) + (size_t)v2_at);
@@ -80480,6 +80702,7 @@ uint64_t clv_f93_tls13__rd8(const uint8_t *restrict v0_b, uint64_t v1_b_len, uin
 void clv_f94_tls13__wr8(uint8_t *restrict v0_b, uint64_t v1_b_len, uint64_t v2_at, uint64_t v3_v) {
   bool v4_t = 0;
   uint8_t v6_t = 0;
+  CLV_SCRUB_MARK();
   v4_t = v2_at < v1_b_len;
   if (v4_t) {
     v6_t = (uint8_t)v3_v;
@@ -80496,6 +80719,7 @@ uint64_t clv_f95_tls13__rd64(const uint8_t *restrict v0_b, uint64_t v1_b_len, ui
   bool v7_t = 0;
   uint64_t v8_ite = 0;
   uint64_t v12_ld = 0;
+  CLV_SCRUB_MARK();
   v3_t = v2_at <= v1_b_len;
   if (v3_t) {
     v6_t = v1_b_len - v2_at;
@@ -80519,6 +80743,7 @@ void clv_f96_tls13__wr64(uint8_t *restrict v0_b, uint64_t v1_b_len, uint64_t v2_
   bool v5_and = 0;
   uint64_t v7_t = 0;
   bool v8_t = 0;
+  CLV_SCRUB_MARK();
   v4_t = v2_at <= v1_b_len;
   if (v4_t) {
     v7_t = v1_b_len - v2_at;
@@ -80542,6 +80767,7 @@ void clv_f97_tls13__wr16be(uint8_t *restrict v0_b, uint64_t v1_b_len, uint64_t v
   uint64_t v9_t = 0;
   uint16_t v10_t = 0;
   uint16_t v14_bsw = 0;
+  CLV_SCRUB_MARK();
   v4_t = v2_at <= v1_b_len;
   if (v4_t) {
     v7_t = v1_b_len - v2_at;
@@ -80574,6 +80800,7 @@ void clv_f98_tls13__wr24be(uint8_t *restrict v0_b, uint64_t v1_b_len, uint64_t v
   uint8_t v24_t = 0;
   bool v29_t = 0;
   uint8_t v31_t = 0;
+  CLV_SCRUB_MARK();
   v4_t = v3_v >> ((unsigned)(UINT64_C(16)) & 63u);
   v5_t = v4_t & UINT64_C(255);
   { /* block inl_11_exit */
@@ -80620,6 +80847,7 @@ uint64_t clv_f99_tls13__stGet(const uint8_t *restrict v0_st, uint64_t v1_st_len,
   bool v11_t = 0;
   uint64_t v12_ite = 0;
   uint64_t v16_ld = 0;
+  CLV_SCRUB_MARK();
   { /* block inl_4_exit */
     v7_t = v2_f <= v1_st_len;
     if (v7_t) {
@@ -80648,6 +80876,7 @@ void clv_f100_tls13__stSet(uint8_t *restrict v0_st, uint64_t v1_st_len, uint64_t
   bool v9_and = 0;
   uint64_t v11_t = 0;
   bool v12_t = 0;
+  CLV_SCRUB_MARK();
   { /* block inl_4_exit */
     v8_t = v2_f <= v1_st_len;
     if (v8_t) {
@@ -80677,6 +80906,7 @@ bool clv_f101_tls13__hasFlag(const uint8_t *restrict v0_st, uint64_t v1_st_len, 
   bool v13_t = 0;
   uint64_t v14_ite = 0;
   uint64_t v18_ld = 0;
+  CLV_SCRUB_MARK();
   { /* block inl_6_exit */
     v9_t = UINT64_C(32) <= v1_st_len;
     if (v9_t) {
@@ -80715,6 +80945,7 @@ void clv_f102_tls13__setFlag(uint8_t *restrict v0_st, uint64_t v1_st_len, uint64
   bool v23_and = 0;
   uint64_t v25_t = 0;
   bool v26_t = 0;
+  CLV_SCRUB_MARK();
   { /* block inl_5_exit */
     v8_t = UINT64_C(32) <= v1_st_len;
     if (v8_t) {
@@ -80765,6 +80996,7 @@ bool clv_f103_tls13__copyIn(uint8_t *restrict v0_dst, uint64_t v1_dst_len, uint6
   uint64_t v16_t = 0;
   bool v17_t = 0;
   uint8_t *v21_p = 0;
+  CLV_SCRUB_MARK();
   v7_t = v2_at > v1_dst_len;
   if (v7_t) {
     v8_or = 1u;
@@ -80810,6 +81042,7 @@ bool clv_f104_tls13__moveWithin(uint8_t *restrict v0_b, uint64_t v1_b_len, uint6
   uint64_t v18_t = 0;
   uint64_t v20_t = 0;
   uint8_t v22_ld = 0;
+  CLV_SCRUB_MARK();
   v5_t = v2_dst > v1_b_len;
   if (v5_t) {
     v6_or = 1u;
@@ -80873,6 +81106,7 @@ bool clv_f105_tls13__bytesEq(const uint8_t *restrict v0_a, uint64_t v1_a_len, ui
   uint8_t v27_t = 0;
   uint8_t v28_t = 0;
   bool v29_t = 0;
+  CLV_SCRUB_MARK();
   v7_t = v2_at > v1_a_len;
   if (v7_t) {
     v8_or = 1u;
@@ -80926,6 +81160,7 @@ void clv_f106_tls13__mlkem__squeeze128(uint8_t *restrict v0_s, uint8_t *restrict
   bool v3_t = 0;
   uint64_t v4_t = 0;
   uint64_t v5_ld = 0;
+  CLV_SCRUB_MARK();
   { /* block opt_inline_6_exit */
     clv_f219_keccakP1600(v0_s);
     goto L0_opt_inline_6_exit;
@@ -80956,6 +81191,7 @@ void clv_f107_tls13__mlkem__squeeze128x2(uint8_t *restrict v0_s0, uint8_t *restr
   uint64_t v7_ld = 0;
   uint64_t v8_t = 0;
   uint64_t v9_ld = 0;
+  CLV_SCRUB_MARK();
   { /* block opt_inline_10_exit */
     clv_f220_keccakP1600x2(v0_s0, v1_s1);
     goto L0_opt_inline_10_exit;
@@ -81012,6 +81248,7 @@ uint64_t clv_f108_tls13__mlkem__rejBlock(uint8_t *restrict v0_t, const uint8_t *
   bool v32_t = 0;
   uint64_t v33_t = 0;
   uint64_t v34_t = 0;
+  CLV_SCRUB_MARK();
   v3_n = v2_n0;
   v4_i = UINT64_C(0);
   { /* block for_end0 */
@@ -81086,6 +81323,7 @@ void clv_f109_tls13__mlkem__sampleNtt2(uint8_t *restrict v0_p0, uint8_t *restric
   _Alignas(1) uint8_t clv_stack3[168];
   _Alignas(2) uint8_t clv_stack4[768];
   _Alignas(2) uint8_t clv_stack5[768];
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 200);
   v4_s0 = clv_stack0;
   __builtin_memset(clv_stack1, 0, 200);
@@ -81158,6 +81396,7 @@ void clv_f110_tls13__mlkem__sampleNtt(uint8_t *restrict v0_p, const uint8_t *res
   _Alignas(8) uint8_t clv_stack0[200];
   _Alignas(1) uint8_t clv_stack1[168];
   _Alignas(2) uint8_t clv_stack2[768];
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 200);
   v2_s = clv_stack0;
   __builtin_memset(clv_stack1, 0, 168);
@@ -81237,6 +81476,7 @@ void clv_f111_tls13__mlkem__matrix(uint8_t *restrict v0_a, const uint8_t *restri
   uint8_t *v125_p = 0;
   _Alignas(1) uint8_t clv_stack0[34];
   _Alignas(1) uint8_t clv_stack1[34];
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 34);
   v3_s0 = clv_stack0;
   __builtin_memset(clv_stack1, 0, 34);
@@ -81381,6 +81621,7 @@ void clv_f112_tls13__mlkem__noise(uint8_t *restrict v0_p, const uint8_t *restric
   uint8_t *v6_buf = 0;
   _Alignas(1) uint8_t clv_stack0[33];
   _Alignas(1) uint8_t clv_stack1[128];
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 33);
   v3_inp = clv_stack0;
   __builtin_memset(clv_stack1, 0, 128);
@@ -81465,6 +81706,7 @@ void clv_f113_tls13__mlkem__compressEncode10(uint8_t *restrict v0_out, const uin
   uint64_t v72_t = 0;
   uint16_t v73_t = 0;
   uint16_t v74_t = 0;
+  CLV_SCRUB_MARK();
   v2_i = UINT64_C(0);
   { /* block for_end0 */
     L1_for1:; /* loop for1 */
@@ -81594,6 +81836,7 @@ void clv_f114_tls13__mlkem__compressEncode4(uint8_t *restrict v0_out, const uint
   uint64_t v26_t = 0;
   uint8_t v27_t = 0;
   uint8_t v28_t = 0;
+  CLV_SCRUB_MARK();
   v2_i = UINT64_C(0);
   { /* block for_end0 */
     L1_for1:; /* loop for1 */
@@ -81706,6 +81949,7 @@ void clv_f115_tls13__mlkem__pkeEncrypt(uint8_t *restrict v0_ct, const uint8_t *r
   _Alignas(1) uint8_t clv_stack8[128];
   _Alignas(1) uint8_t clv_stack9[32];
   _Alignas(1) uint8_t clv_stack10[384];
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 4608);
   v4_a = clv_stack0;
   __builtin_memset(clv_stack1, 0, 1536);
@@ -81902,6 +82146,7 @@ void clv_f116_tls13__mlkem__pkeDecrypt(uint8_t *restrict v0_m, const uint8_t *re
   _Alignas(2) uint8_t clv_stack1[512];
   _Alignas(2) uint8_t clv_stack2[512];
   _Alignas(4) uint8_t clv_stack3[1024];
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 512);
   v3_s = clv_stack0;
   __builtin_memset(clv_stack1, 0, 512);
@@ -82024,6 +82269,7 @@ void clv_f117_tls13__mlkemKeygen(uint8_t *restrict v0_ek, uint8_t *restrict v1_d
   _Alignas(2) uint8_t clv_stack8[512];
   _Alignas(4) uint8_t clv_stack9[1024];
   _Alignas(1) uint8_t clv_stack10[32];
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 33);
   v4_gin = clv_stack0;
   __builtin_memset(clv_stack1, 0, 64);
@@ -82278,6 +82524,7 @@ void clv_f118_tls13__mlkemEncaps(uint8_t *restrict v0_ct, uint8_t *restrict v1_s
   _Alignas(1) uint8_t clv_stack2[64];
   _Alignas(1) uint8_t clv_stack3[32];
   _Alignas(1) uint8_t clv_stack4[1088];
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 32);
   v4_h = clv_stack0;
   __builtin_memset(clv_stack1, 0, 64);
@@ -82403,6 +82650,7 @@ void clv_f119_tls13__mlkemDecaps(uint8_t *restrict v0_ss, const uint8_t *restric
   _Alignas(1) uint8_t clv_stack5[32];
   _Alignas(1) uint8_t clv_stack6[1184];
   _Alignas(1) uint8_t clv_stack7[1088];
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 32);
   v3_m = clv_stack0;
   __builtin_memset(clv_stack1, 0, 64);
@@ -86627,6 +86875,7 @@ void clv_f120_tls13__p256__mul2(uint8_t *restrict v0_sret, uint8_t *restrict v1_
   (void)v2556_pr;
   (void)v3872_pr;
   (void)v5154_pr;
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 96);
   v174_r = clv_stack0;
   __builtin_memset(clv_stack1, 0, 96);
@@ -94319,6 +94568,7 @@ bool clv_f121_tls13__p256Verify(const uint8_t *restrict v0_pub, const uint8_t *r
   (void)v4078_pr;
   (void)v4168_pr;
   (void)v4258_pr;
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 32);
   v127_out = clv_stack0;
   __builtin_memset(clv_stack1, 0, 32);
@@ -95636,6 +95886,7 @@ uint64_t clv_f122_tls13__nonceByte(uint64_t v0_seq, uint64_t v1_i) {
   uint64_t v7_t = 0;
   uint64_t v9_t = 0;
   uint64_t v10_t = 0;
+  CLV_SCRUB_MARK();
   v2_t = v1_i < UINT64_C(4);
   if (v2_t) {
     v3_or = 1u;
@@ -95680,6 +95931,7 @@ bool clv_f123_tls13__installKeys(uint8_t *restrict v0_ks, uint64_t v1_sec, uint6
   _Alignas(1) uint8_t clv_stack2[12];
   _Alignas(1) uint8_t clv_stack3[1];
   _Alignas(4) uint8_t clv_stack4[64];
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 32);
   v9_s = clv_stack0;
   __builtin_memset(clv_stack1, 0, 32);
@@ -95743,6 +95995,7 @@ bool clv_f124_tls13__updateSecret(uint8_t *restrict v0_ks, uint64_t v1_sec, uint
   _Alignas(1) uint8_t clv_stack0[32];
   _Alignas(1) uint8_t clv_stack1[32];
   _Alignas(1) uint8_t clv_stack2[1];
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 32);
   v5_s = clv_stack0;
   __builtin_memset(clv_stack1, 0, 32);
@@ -95772,6 +96025,7 @@ uint64_t clv_f125_tls13__nonZero(uint64_t v0_x) {
   uint64_t v1_t = 0;
   uint64_t v2_t = 0;
   uint64_t v3_t = 0;
+  CLV_SCRUB_MARK();
   v1_t = UINT64_C(0) - v0_x;
   v2_t = v0_x | v1_t;
   v3_t = v2_t >> ((unsigned)(UINT64_C(63)) & 63u);
@@ -95802,6 +96056,7 @@ uint64_t clv_f126_tls13__highByte(uint64_t v0_w) {
   uint64_t v20_t = 0;
   uint64_t v21_call = 0;
   uint64_t v22_t = 0;
+  CLV_SCRUB_MARK();
   v1_call = clv_f125_tls13__nonZero(v0_w);
   v2_t = v0_w >> ((unsigned)(UINT64_C(8)) & 63u);
   v3_call = clv_f125_tls13__nonZero(v2_t);
@@ -95859,6 +96114,7 @@ uint64_t clv_f127_tls13__innerEnd(const uint8_t *restrict v0_p, uint64_t v1_p_le
   uint64_t v34_pr = 0;
   uint64_t v35_t = 0;
   uint64_t v36_pr = 0;
+  CLV_SCRUB_MARK();
   v2_t = v1_p_len / UINT64_C(8);
   v4_lastWord = UINT64_C(0);
   v5_word = UINT64_C(0);
@@ -95919,6 +96175,7 @@ uint64_t clv_f127_tls13__innerEnd(const uint8_t *restrict v0_p, uint64_t v1_p_le
 uint64_t clv_f128_tls13__sealedLen(uint64_t v0_n) {
   uint64_t v1_t = 0;
   uint64_t v2_t = 0;
+  CLV_SCRUB_MARK();
   v1_t = v0_n + UINT64_C(1);
   v2_t = v1_t + UINT64_C(16);
   return v2_t;
@@ -96237,6 +96494,7 @@ bool clv_f129_tls13__sealRecord(uint8_t *restrict v0_st, uint64_t v1_st_len, uin
   _Alignas(1) uint8_t clv_stack0[5];
   _Alignas(1) uint8_t clv_stack1[12];
   _Alignas(1) uint8_t clv_stack2[16];
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 5);
   v39_hdr = clv_stack0;
   __builtin_memset(clv_stack1, 0, 12);
@@ -97175,6 +97433,7 @@ uint64_t clv_f130_tls13__openRecord(uint8_t *restrict v0_st, uint64_t v1_st_len,
   _Alignas(1) uint8_t clv_stack0[5];
   _Alignas(1) uint8_t clv_stack1[16];
   _Alignas(1) uint8_t clv_stack2[12];
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 5);
   v19_hdr = clv_stack0;
   __builtin_memset(clv_stack1, 0, 16);
@@ -100957,6 +101216,7 @@ void clv_f131_tls13__sha256Compress(uint8_t *restrict v0_st, const uint8_t *rest
   uint32_t v5329_t = 0;
   uint32_t v5330_t = 0;
   uint32_t v5331_t = 0;
+  CLV_SCRUB_MARK();
   v213_tls13__sha2__K256 = (uint8_t *)clv_d28_tls13__sha2__K256;
   v4_ld = clv_ld32(((uint8_t *)v1_blk));
   v214_ld = clv_ld32(v213_tls13__sha2__K256);
@@ -105993,6 +106253,7 @@ void clv_f132_tls13__sha256Finish(uint8_t *restrict v0_st, uint64_t v1_prefix, c
   uint8_t *v44_p = 0;
   _Alignas(1) uint8_t clv_stack0[64];
   _Alignas(1) uint8_t clv_stack1[128];
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 64);
   v5_blk = clv_stack0;
   __builtin_memset(clv_stack1, 0, 128);
@@ -106118,6 +106379,7 @@ void clv_f133_tls13__sha256Secret(uint8_t *restrict v0_out, const uint8_t *restr
   uint32_t v46_field_24 = 0;
   uint32_t v47_field_28 = 0;
   _Alignas(4) uint8_t clv_stack0[32];
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 32);
   v3_st = clv_stack0;
   { /* block opt_inline_4_exit */
@@ -110316,6 +110578,7 @@ void clv_f134_tls13__sha512Compress(uint8_t *restrict v0_st, const uint8_t *rest
   uint64_t v6641_t = 0;
   uint64_t v6642_t = 0;
   uint64_t v6643_t = 0;
+  CLV_SCRUB_MARK();
   v213_tls13__sha2__K512 = (uint8_t *)clv_d30_tls13__sha2__K512;
   v4_ld = clv_ld64(((uint8_t *)v1_blk));
   v214_ld = clv_ld64(v213_tls13__sha2__K512);
@@ -116706,6 +116969,7 @@ void clv_f135_tls13__sha512Two(uint8_t *restrict v0_out, const uint8_t *restrict
   uint64_t v72_field_56 = 0;
   _Alignas(8) uint8_t clv_stack0[64];
   _Alignas(1) uint8_t clv_stack1[128];
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 64);
   v5_st = clv_stack0;
   v6_tls13__sha2__IV512 = (uint8_t *)clv_d31_tls13__sha2__IV512;
@@ -117223,6 +117487,7 @@ void clv_f136_tls13__sign__encodeMulB(uint8_t *restrict v0_out, uint8_t *restric
   _Alignas(8) uint8_t clv_stack9[40];
   _Alignas(8) uint8_t clv_stack10[40];
   _Alignas(8) uint8_t clv_stack11[40];
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 160);
   v2_p = clv_stack0;
   __builtin_memset(clv_stack1, 0, 32);
@@ -117666,6 +117931,7 @@ void clv_f137_tls13__sign__expandSeed(uint8_t *restrict v0_s, uint8_t *restrict 
   uint8_t v23_field_31 = 0;
   _Alignas(1) uint8_t clv_stack0[64];
   _Alignas(1) uint8_t clv_stack1[1];
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 64);
   v3_h = clv_stack0;
   v4_empty = clv_stack1;
@@ -117719,6 +117985,7 @@ void clv_f138_tls13__ed25519PublicKey(uint8_t *restrict v0_pk, const uint8_t *re
   _Alignas(8) uint8_t clv_stack0[32];
   _Alignas(1) uint8_t clv_stack1[32];
   _Alignas(8) uint8_t clv_stack2[32];
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 32);
   v2_s = clv_stack0;
   __builtin_memset(clv_stack1, 0, 32);
@@ -117940,6 +118207,7 @@ void clv_f139_tls13__sign__mulScalars(uint8_t *restrict v0_sret, const uint8_t *
   uint64_t v290_field_16 = 0;
   uint64_t v291_field_24 = 0;
   _Alignas(8) uint8_t clv_stack0[64];
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 64);
   v3_t = clv_stack0;
   v5_ld = clv_ld64(((uint8_t *)v2_s));
@@ -118246,6 +118514,7 @@ void clv_f140_tls13__ed25519Sign(uint8_t *restrict v0_sig, const uint8_t *restri
   _Alignas(8) uint8_t clv_stack14[32];
   _Alignas(8) uint8_t clv_stack15[32];
   (void)v70_pr;
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 32);
   v5_s = clv_stack0;
   __builtin_memset(clv_stack1, 0, 32);
@@ -118415,6 +118684,7 @@ uint64_t clv_f141_tls13__derLenField(uint64_t v0_l0, uint64_t v1_l1, uint64_t v2
   uint64_t v47_t = 0;
   uint64_t v48_t = 0;
   uint64_t v49_t = 0;
+  CLV_SCRUB_MARK();
   v4_t = v0_l0 < UINT64_C(128);
   if (v4_t) {
     v7_t = UINT64_C(0x2000000000000) | v0_l0;
@@ -118498,6 +118768,7 @@ bool clv_f142_tls13__derFits(uint64_t v0_p, uint64_t v1_end, uint64_t v2_hlen, u
   uint64_t v11_t = 0;
   uint64_t v13_t = 0;
   bool v14_t = 0;
+  CLV_SCRUB_MARK();
   v4_t = v1_end >= v0_p;
   if (v4_t) {
     v7_t = v1_end - v0_p;
@@ -118520,6 +118791,7 @@ bool clv_f142_tls13__derFits(uint64_t v0_p, uint64_t v1_end, uint64_t v2_hlen, u
 /* Flow function tls13__derTag */
 uint64_t clv_f143_tls13__derTag(uint64_t v0_h) {
   uint64_t v1_t = 0;
+  CLV_SCRUB_MARK();
   v1_t = v0_h >> ((unsigned)(UINT64_C(56)) & 63u);
   return v1_t;
 }
@@ -118528,6 +118800,7 @@ uint64_t clv_f143_tls13__derTag(uint64_t v0_h) {
 uint64_t clv_f144_tls13__derHdr(uint64_t v0_h) {
   uint64_t v1_t = 0;
   uint64_t v2_t = 0;
+  CLV_SCRUB_MARK();
   v1_t = v0_h >> ((unsigned)(UINT64_C(48)) & 63u);
   v2_t = v1_t & UINT64_C(255);
   return v2_t;
@@ -118536,6 +118809,7 @@ uint64_t clv_f144_tls13__derHdr(uint64_t v0_h) {
 /* Flow function tls13__derLen */
 uint64_t clv_f145_tls13__derLen(uint64_t v0_h) {
   uint64_t v1_t = 0;
+  CLV_SCRUB_MARK();
   v1_t = v0_h & UINT64_C(0xffffffffffff);
   return v1_t;
 }
@@ -118549,6 +118823,7 @@ uint64_t clv_f146_tls13__derEnd(uint64_t v0_p, uint64_t v1_h) {
   uint64_t v7_t = 0;
   uint64_t v8_t = 0;
   uint64_t v10_t = 0;
+  CLV_SCRUB_MARK();
   { /* block inl_6_exit */
     v7_t = v1_h >> ((unsigned)(UINT64_C(48)) & 63u);
     v8_t = v7_t & UINT64_C(255);
@@ -118593,6 +118868,7 @@ uint64_t clv_f147_tls13__x509__daysFromCivil(uint64_t v0_y0, uint64_t v1_m, uint
   uint64_t v24_t = 0;
   uint64_t v25_t = 0;
   uint64_t v26_t = 0;
+  CLV_SCRUB_MARK();
   v3_t = v1_m <= UINT64_C(2);
   if (v3_t) {
     v5_t = v0_y0 - UINT64_C(1);
@@ -118796,6 +119072,7 @@ bool clv_f148_tls13__x509__ekuAllows(const uint8_t *restrict v0_b, uint64_t v1_b
   bool v243_t = 0;
   bool v244_and = 0;
   bool v245_call = 0;
+  CLV_SCRUB_MARK();
   { /* block opt_inline_88_exit */
     v92_t = v3_end > v1_b_len;
     if (v92_t) {
@@ -121438,6 +121715,7 @@ void clv_f149_tls13__certParse(uint8_t *restrict v0_sret, const uint8_t *restric
   uint8_t v3033_ld = 0;
   uint64_t v3034_t = 0;
   _Alignas(8) uint8_t clv_stack0[136];
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 136);
   v5_bad = clv_stack0;
   { /* block opt_inline_818_exit */
@@ -126904,6 +127182,7 @@ bool clv_f150_tls13__x509__derInt32(uint8_t *restrict v0_out, const uint8_t *res
   uint64_t v64_ite = 0;
   uint8_t v66_ld = 0;
   uint64_t v67_t = 0;
+  CLV_SCRUB_MARK();
   { /* block inl_39_exit */
     v40_t = v4_h >> ((unsigned)(UINT64_C(56)) & 63u);
     v6_call = v40_t;
@@ -126999,7 +127278,7 @@ bool clv_f150_tls13__x509__derInt32(uint8_t *restrict v0_out, const uint8_t *res
   if (v26_and) {
     return 0u;
   }
-  { size_t clv_n = (size_t)UINT64_C(32); if (clv_n > 0) __builtin_memset(v0_out, (int)0u, clv_n); }
+  { size_t clv_n = (size_t)UINT64_C(32); if (clv_n > 0) __builtin_memset(v0_out, (uint8_t)0u, clv_n); }
   v28_i = UINT64_C(0);
   { /* block for_end0 */
     L6_for1:; /* loop for1 */
@@ -127148,6 +127427,7 @@ bool clv_f151_tls13__x509__dnsMatch(const uint8_t *restrict v0_b, uint64_t v1_b_
   bool v141_t = 0;
   uint64_t v142_ite = 0;
   uint64_t v143_t = 0;
+  CLV_SCRUB_MARK();
   v6_t = v3_dn == UINT64_C(0);
   if (v6_t) {
     v7_or = 1u;
@@ -127530,6 +127810,7 @@ bool clv_f152_tls13__sanMatches(const uint8_t *restrict v0_b, uint64_t v1_b_len,
   uint64_t v128_ite = 0;
   uint8_t v130_ld = 0;
   uint64_t v131_t = 0;
+  CLV_SCRUB_MARK();
   v6_t = v2_san + v3_sl;
   v7_t = v2_san > v1_b_len;
   if (v7_t) {
@@ -127920,6 +128201,7 @@ bool clv_f153_tls13__certSignedBy(const uint8_t *restrict v0_b, uint64_t v1_b_le
   _Alignas(1) uint8_t clv_stack4[32];
   _Alignas(1) uint8_t clv_stack5[32];
   _Alignas(1) uint8_t clv_stack6[1];
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 32);
   v14_pk = clv_stack0;
   __builtin_memset(clv_stack1, 0, 64);
@@ -128791,6 +129073,7 @@ void clv_f154_crypto__P256Fp__mulInline(uint8_t *restrict v0_sret, const uint8_t
   (void)v766_pr;
   (void)v792_pr;
   (void)v818_pr;
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 64);
   v340_reft = clv_stack0;
   __builtin_memset(clv_stack1, 0, 64);
@@ -129927,6 +130210,7 @@ void clv_f155_crypto__P256Fp__fromMont(uint8_t *restrict v0_sret, uint8_t *restr
   (void)v773_pr;
   (void)v799_pr;
   (void)v825_pr;
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 64);
   v347_reft = clv_stack0;
   __builtin_memset(clv_stack1, 0, 64);
@@ -130781,6 +131065,7 @@ void clv_f156_crypto__P256Fp__updateDe(uint8_t *restrict v0_d, uint8_t *restrict
   clv_u128 v219_t = 0;
   uint64_t v221_t = 0;
   uint64_t v223_t = 0;
+  CLV_SCRUB_MARK();
   v55_crypto__P256Fp__P62 = (uint8_t *)clv_d51_crypto__P256Fp__P62;
   v4_ld = clv_ld64(v0_d + 32u);
   v7_ld = clv_ld64(v1_e + 32u);
@@ -131085,6 +131370,7 @@ void clv_f157_crypto__P256Fp__normalize(uint8_t *restrict v0_sret, const uint8_t
   uint64_t v99_field_24 = 0;
   _Alignas(8) uint8_t clv_stack0[40];
   _Alignas(8) uint8_t clv_stack1[40];
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 40);
   v3_r = clv_stack0;
   v13_crypto__P256Fp__P62 = (uint8_t *)clv_d51_crypto__P256Fp__P62;
@@ -132611,6 +132897,7 @@ void clv_f158_crypto__P256Fp__invPlain(uint8_t *restrict v0_sret, uint8_t *restr
   _Alignas(8) uint8_t clv_stack13[40];
   _Alignas(8) uint8_t clv_stack14[40];
   (void)v48_ld;
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 40);
   v2_f = clv_stack0;
   v3_crypto__P256Fp__P62 = (uint8_t *)clv_d51_crypto__P256Fp__P62;
@@ -134735,6 +135022,7 @@ void clv_f159_crypto__P256Fp__inv(uint8_t *restrict v0_sret, uint8_t *restrict v
   (void)v776_pr;
   (void)v802_pr;
   (void)v828_pr;
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 64);
   v350_reft = clv_stack0;
   __builtin_memset(clv_stack1, 0, 64);
@@ -135472,6 +135760,7 @@ void clv_f160_crypto__P256Fp__fromBytes(uint8_t *restrict v0_sret, const uint8_t
   (void)v25_pr;
   (void)v29_pr;
   (void)v33_pr;
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 32);
   v44_out = clv_stack0;
   __builtin_memset(clv_stack1, 0, 32);
@@ -135582,6 +135871,7 @@ void clv_f161_crypto__P256Fp__toSigned62(uint8_t *restrict v0_sret, uint8_t *res
   uint64_t v99_t = 0;
   uint64_t v112_t = 0;
   _Alignas(8) uint8_t clv_stack0[40];
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 40);
   v2_r = clv_stack0;
   v31_ld = clv_ld64(v1_a);
@@ -135641,6 +135931,7 @@ void clv_f162_crypto__P256Fp__fromSigned62(uint8_t *restrict v0_sret, uint8_t *r
   uint64_t v69_t = 0;
   uint64_t v70_t = 0;
   _Alignas(8) uint8_t clv_stack0[32];
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 32);
   v2_x = clv_stack0;
   v9_ld = clv_ld64(v1_r);
@@ -136041,6 +136332,7 @@ void clv_f163_crypto__P256Fn__mulInline(uint8_t *restrict v0_sret, const uint8_t
   (void)v1829_pr;
   (void)v1919_pr;
   (void)v2009_pr;
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 32);
   v1688_t = clv_stack0;
   { /* block inl_1685_exit */
@@ -136911,6 +137203,7 @@ void clv_f164_crypto__P256Fn__fromMont(uint8_t *restrict v0_sret, uint8_t *restr
   (void)v1998_ld;
   (void)v2004_ld;
   (void)v2016_pr;
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 32);
   v1695_t = clv_stack0;
   { /* block inl_3_exit */
@@ -137606,6 +137899,7 @@ void clv_f165_crypto__P256Fn__updateDe(uint8_t *restrict v0_d, uint8_t *restrict
   clv_u128 v219_t = 0;
   uint64_t v221_t = 0;
   uint64_t v223_t = 0;
+  CLV_SCRUB_MARK();
   v55_crypto__P256Fn__P62 = (uint8_t *)clv_d63_crypto__P256Fn__P62;
   v4_ld = clv_ld64(v0_d + 32u);
   v7_ld = clv_ld64(v1_e + 32u);
@@ -137910,6 +138204,7 @@ void clv_f166_crypto__P256Fn__normalize(uint8_t *restrict v0_sret, const uint8_t
   uint64_t v99_field_24 = 0;
   _Alignas(8) uint8_t clv_stack0[40];
   _Alignas(8) uint8_t clv_stack1[40];
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 40);
   v3_r = clv_stack0;
   v13_crypto__P256Fn__P62 = (uint8_t *)clv_d63_crypto__P256Fn__P62;
@@ -139436,6 +139731,7 @@ void clv_f167_crypto__P256Fn__invPlain(uint8_t *restrict v0_sret, uint8_t *restr
   _Alignas(8) uint8_t clv_stack13[40];
   _Alignas(8) uint8_t clv_stack14[40];
   (void)v48_ld;
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 40);
   v2_f = clv_stack0;
   v3_crypto__P256Fn__P62 = (uint8_t *)clv_d63_crypto__P256Fn__P62;
@@ -141453,6 +141749,7 @@ void clv_f168_crypto__P256Fn__inv(uint8_t *restrict v0_sret, uint8_t *restrict v
   (void)v1839_pr;
   (void)v1929_pr;
   (void)v2019_pr;
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 32);
   v1698_t = clv_stack0;
   __builtin_memset(clv_stack1, 0, 32);
@@ -142031,6 +142328,7 @@ void clv_f169_crypto__P256Fn__fromBytes(uint8_t *restrict v0_sret, const uint8_t
   (void)v25_pr;
   (void)v29_pr;
   (void)v33_pr;
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 32);
   v44_out = clv_stack0;
   __builtin_memset(clv_stack1, 0, 32);
@@ -142141,6 +142439,7 @@ void clv_f170_crypto__P256Fn__toSigned62(uint8_t *restrict v0_sret, uint8_t *res
   uint64_t v99_t = 0;
   uint64_t v112_t = 0;
   _Alignas(8) uint8_t clv_stack0[40];
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 40);
   v2_r = clv_stack0;
   v31_ld = clv_ld64(v1_a);
@@ -142200,6 +142499,7 @@ void clv_f171_crypto__P256Fn__fromSigned62(uint8_t *restrict v0_sret, uint8_t *r
   uint64_t v69_t = 0;
   uint64_t v70_t = 0;
   _Alignas(8) uint8_t clv_stack0[32];
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 32);
   v2_x = clv_stack0;
   v9_ld = clv_ld64(v1_r);
@@ -142437,6 +142737,7 @@ void clv_f172_crypto__Inv__updateDeSecret(uint8_t *restrict v0_d, uint8_t *restr
   clv_u128 v217_t = 0;
   uint64_t v218_t = 0;
   uint64_t v219_t = 0;
+  CLV_SCRUB_MARK();
   v53_crypto__Inv__P62 = (uint8_t *)clv_d68_crypto__Inv__P62;
   v3_ld = clv_ld64(v0_d + 32u);
   v5_ld = clv_ld64(v1_e + 32u);
@@ -142741,6 +143042,7 @@ void clv_f173_crypto__Inv__normalizeSecret(uint8_t *restrict v0_sret, const uint
   uint64_t v149_t = 0;
   uint64_t v151_t = 0;
   uint64_t v152_t = 0;
+  CLV_SCRUB_MARK();
   v12_crypto__Inv__P62 = (uint8_t *)clv_d68_crypto__Inv__P62;
   v8_ld = clv_ld64(((uint8_t *)v1_x) + 32u);
   v13_ld = clv_ld64(v12_crypto__Inv__P62);
@@ -144219,6 +144521,7 @@ void clv_f174_crypto__Inv__invSecret(uint8_t *restrict v0_sret, uint8_t *restric
   _Alignas(8) uint8_t clv_stack11[40];
   _Alignas(8) uint8_t clv_stack12[40];
   (void)v53_ld;
+  CLV_SCRUB_MARK();
   v1509_scalar_32 = UINT64_C(0);
   v1510_scalar_0 = UINT64_C(0);
   v1511_scalar_24 = UINT64_C(0);
@@ -153901,6 +154204,7 @@ void clv_f175_crypto__P256__addAm3(uint8_t *restrict v0_sret, uint8_t *restrict 
   (void)v29929_pr;
   (void)v29955_pr;
   (void)v29981_pr;
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 64);
   v403_reft = clv_stack0;
   __builtin_memset(clv_stack1, 0, 64);
@@ -172075,6 +172379,7 @@ void clv_f176_crypto__P256__dblAm3(uint8_t *restrict v0_sret, uint8_t *restrict 
   (void)v29707_pr;
   (void)v29733_pr;
   (void)v29759_pr;
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 64);
   v321_reft = clv_stack0;
   __builtin_memset(clv_stack1, 0, 64);
@@ -183314,6 +183619,7 @@ bool clv_f177_crypto__P256__onCurve(uint8_t *restrict v0_x, uint8_t *restrict v1
   (void)v5823_pr;
   (void)v5849_pr;
   (void)v5875_pr;
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 64);
   v288_reft = clv_stack0;
   __builtin_memset(clv_stack1, 0, 64);
@@ -186334,6 +186640,7 @@ void clv_f178_crypto__P256__toAffine(uint8_t *restrict v0_sret, uint8_t *restric
   (void)v2900_pr;
   (void)v2926_pr;
   (void)v2952_pr;
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 64);
   v369_reft = clv_stack0;
   __builtin_memset(clv_stack1, 0, 64);
@@ -187831,6 +188138,7 @@ void clv_f179_crypto__P256__table(uint8_t *restrict v0_sret, uint8_t *restrict v
   _Alignas(8) uint8_t clv_stack57[96];
   _Alignas(8) uint8_t clv_stack58[96];
   _Alignas(8) uint8_t clv_stack59[96];
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 96);
   v186_cpy = clv_stack0;
   __builtin_memset(clv_stack1, 0, 96);
@@ -192229,6 +192537,7 @@ void clv_f180_crypto__P256__dbl5JJ(uint8_t *restrict v0_sret, uint8_t *restrict 
   (void)v39060_pr;
   (void)v39086_pr;
   (void)v40413_pr;
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 32);
   v33_s = clv_stack0;
   __builtin_memset(clv_stack1, 0, 32);
@@ -200830,6 +201139,7 @@ void clv_f181_crypto__P256__dbl5J(uint8_t *restrict v0_sret, uint8_t *restrict v
   (void)v12956_pr;
   (void)v12982_pr;
   (void)v13008_pr;
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 32);
   v9_reft = clv_stack0;
   __builtin_memset(clv_stack1, 0, 64);
@@ -204886,6 +205196,7 @@ void clv_f182_crypto__P256__reduceToScalar(uint8_t *restrict v0_sret, uint8_t *r
   uint64_t v54_pr = 0;
   uint64_t v57_pr = 0;
   _Alignas(8) uint8_t clv_stack0[32];
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 32);
   v45_out = clv_stack0;
   v23_crypto__P256Fn__M = (uint8_t *)clv_d55_crypto__P256Fn__M;
@@ -205161,6 +205472,7 @@ void clv_f183_crypto__feSqNSecret(uint8_t *restrict v0_sret, uint8_t *restrict v
   _Alignas(8) uint8_t clv_stack1[40];
   _Alignas(8) uint8_t clv_stack2[40];
   _Alignas(8) uint8_t clv_stack3[40];
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 40);
   v3_r = clv_stack0;
   __builtin_memset(clv_stack1, 0, 40);
@@ -207606,6 +207918,7 @@ void clv_f184_crypto__feInvertSecret(uint8_t *restrict v0_sret, uint8_t *restric
   _Alignas(8) uint8_t clv_stack40[40];
   _Alignas(8) uint8_t clv_stack41[40];
   _Alignas(8) uint8_t clv_stack42[40];
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 40);
   v2_z2 = clv_stack0;
   __builtin_memset(clv_stack1, 0, 40);
@@ -210056,6 +210369,7 @@ void clv_f185_crypto__feToBytesSecret(uint8_t *restrict v0_out, uint8_t *restric
   uint64_t v82_scalar_8 = 0;
   uint64_t v83_scalar_0 = 0;
   _Alignas(8) uint8_t clv_stack0[40];
+  CLV_SCRUB_MARK();
   v79_scalar_32 = UINT64_C(0);
   v80_scalar_24 = UINT64_C(0);
   v81_scalar_16 = UINT64_C(0);
@@ -210217,6 +210531,7 @@ void clv_f186_crypto__scCondSubLSecret(uint8_t *restrict v0_sret, uint8_t *restr
   (void)v33_pr;
   (void)v37_pr;
   (void)v57_pr;
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 32);
   v2_cpy = clv_stack0;
   v58_scalar_24 = UINT64_C(0);
@@ -210402,6 +210717,7 @@ void clv_f187_crypto__scMulCSecret(uint8_t *restrict v0_sret, uint8_t *restrict 
   clv_u128 v128_t = 0;
   uint64_t v129_t = 0;
   _Alignas(8) uint8_t clv_stack0[64];
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 64);
   v2_r = clv_stack0;
   v5_crypto__SC_L = (uint8_t *)clv_d85_crypto__SC_L;
@@ -210750,6 +211066,7 @@ void clv_f188_crypto__scReduceSecret(uint8_t *restrict v0_sret, uint8_t *restric
   (void)v152_pr;
   (void)v178_pr;
   (void)v204_pr;
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 64);
   v2_y1 = clv_stack0;
   __builtin_memset(clv_stack1, 0, 40);
@@ -212902,6 +213219,7 @@ void clv_f189_crypto__edAddCompleteSecret(uint8_t *restrict v0_sret, uint8_t *re
   _Alignas(8) uint8_t clv_stack35[40];
   _Alignas(8) uint8_t clv_stack36[40];
   _Alignas(8) uint8_t clv_stack37[40];
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 40);
   v3_a = clv_stack0;
   v1962_scalar_32 = UINT64_C(0);
@@ -215026,6 +215344,7 @@ void clv_f190_crypto__sha3_256(uint8_t *restrict v0_out, const uint8_t *restrict
   uint8_t v95_field_135 = 0;
   _Alignas(1) uint8_t clv_stack0[168];
   _Alignas(8) uint8_t clv_stack1[200];
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 168);
   v27_blk = clv_stack0;
   __builtin_memset(clv_stack1, 0, 200);
@@ -215164,6 +215483,7 @@ void clv_f191_crypto__shake128Start(uint8_t *restrict v0_s, const uint8_t *restr
   uint64_t v80_t = 0;
   uint8_t v82_field_167 = 0;
   _Alignas(1) uint8_t clv_stack0[168];
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 168);
   v28_blk = clv_stack0;
   v3_fill = UINT64_C(0);
@@ -215492,6 +215812,7 @@ void clv_f192_crypto__keccakF1600Secret(uint8_t *restrict v0_s) {
   uint64_t v307_t = 0;
   uint64_t v308_t = 0;
   uint64_t v309_t = 0;
+  CLV_SCRUB_MARK();
   v1_ld = clv_ld64(v0_s);
   v3_ld = clv_ld64(v0_s + 8u);
   v5_ld = clv_ld64(v0_s + 16u);
@@ -215924,6 +216245,7 @@ void clv_f193_crypto__sha3_512Secret(uint8_t *restrict v0_out, const uint8_t *re
   uint8_t v93_field_71 = 0;
   _Alignas(1) uint8_t clv_stack0[168];
   _Alignas(8) uint8_t clv_stack1[200];
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 168);
   v27_blk = clv_stack0;
   __builtin_memset(clv_stack1, 0, 200);
@@ -216076,6 +216398,7 @@ void clv_f194_crypto__shake256Secret(uint8_t *restrict v0_out, uint64_t v1_out_l
   _Alignas(1) uint8_t clv_stack0[168];
   _Alignas(1) uint8_t clv_stack1[168];
   _Alignas(8) uint8_t clv_stack2[200];
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 168);
   v28_blk = clv_stack0;
   __builtin_memset(clv_stack1, 0, 168);
@@ -216455,6 +216778,7 @@ void clv_f195_crypto__mlkemNtt(uint8_t *restrict v0_a) {
   uint16_t v422_t = 0;
   uint16_t v423_t = 0;
   uint16_t v424_t = 0;
+  CLV_SCRUB_MARK();
   { /* block inl_5_exit */
     v12_crypto__ZETA = (uint8_t *)clv_d89_crypto__ZETA;
     v17_crypto__ZETA_SH = (uint8_t *)clv_d90_crypto__ZETA_SH;
@@ -217139,6 +217463,7 @@ void clv_f196_crypto__mlkemInvNttMont(uint8_t *restrict v0_a) {
   uint16_t v449_t = 0;
   uint16_t v450_t = 0;
   uint16_t v451_t = 0;
+  CLV_SCRUB_MARK();
   { /* block inl_15_exit */
     v28_crypto__NZETA = (uint8_t *)clv_d91_crypto__NZETA;
     v31_crypto__NZETA_SH = (uint8_t *)clv_d92_crypto__NZETA_SH;
@@ -217648,6 +217973,7 @@ void clv_f197_crypto__mlkemMulAcc(uint8_t *restrict v0_acc, const uint8_t *restr
   uint32_t v47_t = 0;
   uint32_t v48_t = 0;
   uint16_t v49_t = 0;
+  CLV_SCRUB_MARK();
   v19_crypto__GAMMA_R = (uint8_t *)clv_d93_crypto__GAMMA_R;
   v3_i = 0u;
   { /* block for_end0 */
@@ -217731,6 +218057,7 @@ void clv_f198_crypto__mlkemAccReduce(uint8_t *restrict v0_r, const uint8_t *rest
   uint16_t v19_t = 0;
   uint16_t v20_t = 0;
   uint16_t v21_t = 0;
+  CLV_SCRUB_MARK();
   v2_i = 0u;
   { /* block for_end0 */
     L1_for1:; /* loop for1 */
@@ -217807,6 +218134,7 @@ void clv_f199_crypto__mlkemAccReduceAdd(uint8_t *restrict v0_r, const uint8_t *r
   uint16_t v42_t = 0;
   uint16_t v43_t = 0;
   uint16_t v44_t = 0;
+  CLV_SCRUB_MARK();
   v3_i = 0u;
   { /* block for_end0 */
     L1_for1:; /* loop for1 */
@@ -217884,6 +218212,7 @@ void clv_f200_crypto__mlkemAdd(uint8_t *restrict v0_r, const uint8_t *restrict v
   uint16_t v11_t = 0;
   uint16_t v12_t = 0;
   uint16_t v13_t = 0;
+  CLV_SCRUB_MARK();
   v2_i = 0u;
   { /* block for_end0 */
     L1_for1:; /* loop for1 */
@@ -218035,6 +218364,7 @@ void clv_f201_crypto__mlkemCbd2(uint8_t *restrict v0_p, const uint8_t *restrict 
   uint16_t v155_t = 0;
   uint16_t v156_t = 0;
   uint16_t v157_t = 0;
+  CLV_SCRUB_MARK();
   v5_i = UINT64_C(0);
   { /* block chunk_end0 */
     L1_chunk1:; /* loop chunk1 */
@@ -218223,6 +218553,7 @@ void clv_f202_crypto__mlkemEncode12(uint8_t *restrict v0_out, const uint8_t *res
   uint8_t v15_t = 0;
   uint16_t v16_t = 0;
   uint8_t v17_t = 0;
+  CLV_SCRUB_MARK();
   v5_i = UINT64_C(0);
   { /* block chunk_end0 */
     L1_chunk1:; /* loop chunk1 */
@@ -218281,6 +218612,7 @@ void clv_f203_crypto__mlkemDecode12(uint8_t *restrict v0_p, const uint8_t *restr
   uint16_t v32_t = 0;
   uint16_t v33_t = 0;
   uint16_t v34_t = 0;
+  CLV_SCRUB_MARK();
   v5_i = UINT64_C(0);
   { /* block chunk_end0 */
     L1_chunk1:; /* loop chunk1 */
@@ -218386,6 +218718,7 @@ void clv_f204_crypto__mlkemDecodeDecompress10(uint8_t *restrict v0_p, const uint
   uint32_t v59_t = 0;
   uint32_t v60_t = 0;
   uint16_t v61_t = 0;
+  CLV_SCRUB_MARK();
   v5_i = UINT64_C(0);
   { /* block chunk_end0 */
     L1_chunk1:; /* loop chunk1 */
@@ -218493,6 +218826,7 @@ void clv_f205_crypto__mlkemDecodeDecompress4(uint8_t *restrict v0_p, const uint8
   uint32_t v23_t = 0;
   uint32_t v24_t = 0;
   uint16_t v25_t = 0;
+  CLV_SCRUB_MARK();
   v4_i = UINT64_C(0);
   { /* block chunk_end0 */
     L1_chunk1:; /* loop chunk1 */
@@ -218639,6 +218973,7 @@ void clv_f206_crypto__mlkemAddMessage(uint8_t *restrict v0_r, const uint8_t *res
   uint16_t v119_t = 0;
   uint16_t v120_t = 0;
   uint16_t v121_t = 0;
+  CLV_SCRUB_MARK();
   v4_i = UINT64_C(0);
   { /* block chunk_end0 */
     L1_chunk1:; /* loop chunk1 */
@@ -218968,6 +219303,7 @@ void clv_f207_crypto__mlkemSubToMessage(uint8_t *restrict v0_m, const uint8_t *r
   uint64_t v202_t = 0;
   uint8_t v203_t = 0;
   uint8_t v204_t = 0;
+  CLV_SCRUB_MARK();
   v7_i = UINT64_C(0);
   { /* block chunk_end0 */
     L1_chunk1:; /* loop chunk1 */
@@ -219243,6 +219579,7 @@ bool clv_f208_crypto__mlkem768CheckEk(const uint8_t *restrict v0_ek) {
   uint16_t v23_t = 0;
   uint16_t v24_t = 0;
   bool v25_t = 0;
+  CLV_SCRUB_MARK();
   v1_bad = 0u;
   v4_i = UINT64_C(0);
   { /* block chunk_end0 */
@@ -219317,6 +219654,7 @@ void clv_f209_crypto__gcdSteps(uint8_t *restrict v0_sret, uint64_t v1_zeta0, uin
   uint64_t v38_t = 0;
   uint64_t v39_t = 0;
   uint64_t v40_t = 0;
+  CLV_SCRUB_MARK();
   v4_zeta = v1_zeta0;
   v5_f = v2_f0;
   v6_g = v3_g0;
@@ -219418,6 +219756,7 @@ void clv_f210_crypto__gcdStepsSecret(uint8_t *restrict v0_sret, uint64_t v1_zeta
   uint64_t v38_t = 0;
   uint64_t v39_t = 0;
   uint64_t v40_t = 0;
+  CLV_SCRUB_MARK();
   v4_zeta = v1_zeta0;
   v5_f = v2_f0;
   v6_g = v3_g0;
@@ -219796,6 +220135,7 @@ void clv_f211_crypto__sha512CompressHw(uint8_t *restrict v0_st, const uint8_t *r
   clv_v2u64 v377_pr = {0};
   clv_v2u64 v378_pr = {0};
   clv_v2u64 v379_pr = {0};
+  CLV_SCRUB_MARK();
   __builtin_memcpy(&v10_vld, ((uint8_t *)v1_blk), 16);
   __builtin_memcpy(&v15_vld, ((uint8_t *)v1_blk) + 16u, 16);
   __builtin_memcpy(&v20_vld, ((uint8_t *)v1_blk) + 32u, 16);
@@ -220242,6 +220582,7 @@ void clv_f212_crypto__x25519__feToBytes(uint8_t *restrict v0_out, uint8_t *restr
   _Alignas(8) uint8_t clv_stack0[32];
   (void)v25_pr;
   (void)v33_pr;
+  CLV_SCRUB_MARK();
   v42_scalar_24 = UINT64_C(0);
   v43_scalar_16 = UINT64_C(0);
   v44_scalar_8 = UINT64_C(0);
@@ -220332,6 +220673,7 @@ void clv_f213_crypto__x25519__feInvert(uint8_t *restrict v0_sret, uint8_t *restr
   _Alignas(8) uint8_t clv_stack1[32];
   (void)v21_pr;
   (void)v29_pr;
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 32);
   v2_cpy = clv_stack0;
   __builtin_memset(clv_stack1, 0, 32);
@@ -224949,6 +225291,7 @@ void clv_f214_crypto__x25519(uint8_t *restrict v0_out, const uint8_t *restrict v
   (void)v7244_pr;
   (void)v7292_pr;
   (void)v7356_pr;
+  CLV_SCRUB_MARK();
   __builtin_memset(clv_stack0, 0, 32);
   v169_ss = clv_stack0;
   __builtin_memset(clv_stack1, 0, 32);
@@ -231046,6 +231389,7 @@ void clv_f219_keccakP1600(uint8_t *restrict v0_s) {
   uint64_t v208_t = 0;
   uint64_t v209_t = 0;
   uint64_t v210_t = 0;
+  CLV_SCRUB_MARK();
   { /* block inl_1_exit */
     v2_ld = clv_ld64(v0_s);
     v4_ld = clv_ld64(v0_s + 8u);
@@ -231883,6 +232227,7 @@ void clv_f220_keccakP1600x2(uint8_t *restrict v0_s0, uint8_t *restrict v1_s1) {
   uint64_t v419_t = 0;
   uint64_t v420_t = 0;
   uint64_t v421_t = 0;
+  CLV_SCRUB_MARK();
   { /* block inl_2_exit */
     v3_ld = clv_ld64(v0_s0);
     v5_ld = clv_ld64(v0_s0 + 8u);
