@@ -1,5 +1,6 @@
 // Shared rustls configuration for the benchmark shim (src/lib.rs) and the interop
-// peer (src/bin/rustls_peer.rs): TLS 1.3 only, TLS13_CHACHA20_POLY1305_SHA256 only,
+// peer (src/bin/rustls_peer.rs): TLS 1.3 only, one suite (TLS13_CHACHA20_POLY1305_SHA256, or
+// TLS13_AES_128_GCM_SHA256 when BENCH_SUITE=aes),
 // the given key exchange group(s) only, aws-lc-rs crypto, no resumption, no client auth.
 
 use std::sync::Arc;
@@ -28,7 +29,11 @@ pub fn group_by_name(name: &str) -> Option<&'static dyn SupportedKxGroup> {
 
 fn provider(groups: &[&'static dyn SupportedKxGroup]) -> Arc<CryptoProvider> {
     Arc::new(CryptoProvider {
-        cipher_suites: vec![aws_lc_rs::cipher_suite::TLS13_CHACHA20_POLY1305_SHA256],
+        cipher_suites: vec![if std::env::var("BENCH_SUITE").map_or(false, |v| v.eq_ignore_ascii_case("aes")) {
+            aws_lc_rs::cipher_suite::TLS13_AES_128_GCM_SHA256
+        } else {
+            aws_lc_rs::cipher_suite::TLS13_CHACHA20_POLY1305_SHA256
+        }],
         kx_groups: groups.to_vec(),
         ..aws_lc_rs::default_provider()
     })

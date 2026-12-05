@@ -596,10 +596,18 @@ private fun serverClientHello(st: &mut Bytes, wk: &mut Bytes, ks: &mut Array<Sec
   q = sidAt +% sidLen
   val csLen = rd16(st, q)
   if (csLen < 2u64 || (csLen & 1u64) != 0u64 || csLen > end - q - 2u64) { return A_DECODE_ERROR }
-  var chacha = false
+  // the suite: AES-128-GCM when offered, unless the client lists ChaCha20-Poly1305 before it
+  // (a client without AES instructions says so that way); else ChaCha20-Poly1305
+  val none = 0x10000u64
+  var aesAt = none
+  var chachaAt = none
   for (i in 0u64 until csLen / 2u64) {
-    if (rd16(st, q +% 2u64 +% 2u64 *% i) == CS_CHACHA20_POLY1305) { chacha = true }
+    val cs = rd16(st, q +% 2u64 +% 2u64 *% i)
+    if (cs == CS_AES_128_GCM && aesAt == none) { aesAt = i }
+    if (cs == CS_CHACHA20_POLY1305 && chachaAt == none) { chachaAt = i }
   }
+  val suite = if (aesAt != none && aesAt < chachaAt) { CS_AES_128_GCM }
+    else if (chachaAt != none) { CS_CHACHA20_POLY1305 } else { 0u64 }
   q = q +% 2u64 +% csLen
   if (end - q < 1u64) { return A_DECODE_ERROR }
   val cmLen = rd8(st, q)
@@ -688,9 +696,13 @@ private fun serverClientHello(st: &mut Bytes, wk: &mut Bytes, ks: &mut Array<Sec
   if (!seenV || !tls13) { return A_PROTOCOL_VERSION }
   if (ver < 0x0303u64) { return A_PROTOCOL_VERSION }
   if (!compOk) { return A_ILLEGAL_PARAMETER }
-  if (!chacha) { return A_HANDSHAKE_FAILURE }
+  if (suite == 0u64) { return A_HANDSHAKE_FAILURE }
   if (!seenSigs || !seenGroups || !seenKs) { return A_MISSING_EXTENSION }
   if (!ed25519) { return A_HANDSHAKE_FAILURE }
+  // the second ClientHello (after a HelloRetryRequest) keeps the suite (§4.1.4)
+  val prior = stGet(st, ST_SUITE)
+  if (phase == P_S_WAIT_CH2 && prior != 0u64 && prior != suite) { return A_ILLEGAL_PARAMETER }
+  stSet(st, ST_SUITE, suite)
   if (phase == P_S_WAIT_CH2) {
     // the second ClientHello: one share, for the group asked for (§4.1.2)
     if (shareCount != 1u64 || shareGroup != stGet(st, ST_GROUP) || early) { return A_ILLEGAL_PARAMETER }
@@ -725,7 +737,7 @@ private fun putServerHelloHead(st: &Bytes, wk: &mut Bytes, hrr: Bool, lenAt: U64
   val sl = stGet(st, ST_SID_LEN)
   p = put8(wk, p, sl)
   p = putSt(wk, p, st, ST_SID, sl)
-  p = put16(wk, p, CS_CHACHA20_POLY1305)
+  p = put16(wk, p, if (stGet(st, ST_SUITE) == CS_AES_128_GCM) { CS_AES_128_GCM } else { CS_CHACHA20_POLY1305 })
   p = put8(wk, p, 0u64)
   p
 }

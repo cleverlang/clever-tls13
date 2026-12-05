@@ -74,6 +74,8 @@ refuse_os "clever client refuses an unknown CA (unknown_ca)" ca-p256.der localho
 refuse_os "clever client refuses a wrong name (bad_certificate)" ca.der example.com 42
 
 # ---- openssl s_client -> our server ----
+# OS_CS: the suites s_client offers, in its order (default AES-128-GCM, then ChaCha20-Poly1305);
+# OS_WANT: the suite the server must pick (default TLS_AES_128_GCM_SHA256)
 os_c() { # name server-groups s_client-groups stdin-command want [server args] -- [s_client args]
   local name=$1 sg=$2 og=$3 input=$4 want=$5; shift 5
   local sargs=() cargs=()
@@ -84,13 +86,14 @@ os_c() { # name server-groups s_client-groups stdin-command want [server args] -
   $CLI server --port $P --cert $C/ed25519.der --seed $C/ed25519.seed --groups $sg ${sargs[@]+"${sargs[@]}"} 2>$T/s.err & local sp=$!; pids+=($sp)
   wait_listen $P
   ( eval "$input"; sleep 1 ) | $OSSL s_client -connect 127.0.0.1:$P -tls1_3 -groups $og \
-    -ciphersuites TLS_CHACHA20_POLY1305_SHA256 -CAfile $C/ca.pem -servername localhost \
+    -ciphersuites "${OS_CS:-TLS_AES_128_GCM_SHA256:TLS_CHACHA20_POLY1305_SHA256}" -CAfile $C/ca.pem -servername localhost \
     -verify_return_error -verify_hostname localhost -msg ${cargs[@]+"${cargs[@]}"} >$T/o.out 2>$T/o.err; local crc=$?
   wait $sp; local src=$?
   echo "== $name"; show server $T/s.err; grep -E 'Verif|Protocol|Cipher|Negotiated|Peer' $T/o.out $T/o.err | sort -u | head -6 | sed 's/^/    s_client: /'
   grep -E 'KeyUpdate|HelloRetryRequest' $T/o.out | sed 's/^/    s_client -msg: /'
   local ok=0
   [[ $src -eq 0 ]] && grep -qx "$want" $T/o.out && ok=1
+  grep -q "Cipher is ${OS_WANT:-TLS_AES_128_GCM_SHA256}" $T/o.out || { echo "    the server did not pick ${OS_WANT:-TLS_AES_128_GCM_SHA256}"; ok=0; }
   if [[ " ${sargs[*]-} ${cargs[*]-} " == *"key"* ]]; then
     grep -q '^<<< .*KeyUpdate' $T/o.out && grep -q '^>>> .*KeyUpdate' $T/o.out || { echo "    KeyUpdate not seen both ways"; ok=0; }
   fi
@@ -103,6 +106,24 @@ os_c "openssl s_client {keyup:req} -> clever server, X25519MLKEM768" 3 X25519MLK
 # after the server's KeyUpdate has arrived)
 os_c "openssl s_client -> clever server --key-update (server's KeyUpdate), X25519MLKEM768" 3 X25519MLKEM768 "printf 'first\\n'; sleep 0.5; printf 'second\\n'" 'second' --key-update
 os_c "openssl s_client (X25519 share) -> clever server X25519MLKEM768 only: HelloRetryRequest" 2 X25519:X25519MLKEM768 "printf 'after retry\\n'" 'after retry'
+# the server's suite choice: AES-128-GCM above; ChaCha20-Poly1305 when it is all the client
+# offers, or when the client lists it first (a client without AES instructions)
+OS_CS=TLS_CHACHA20_POLY1305_SHA256 OS_WANT=TLS_CHACHA20_POLY1305_SHA256 \
+  os_c "openssl s_client (ChaCha20-Poly1305 only) -> clever server" 3 X25519MLKEM768 "printf 'chacha\\n'" 'chacha' -- -adv
+OS_CS=TLS_CHACHA20_POLY1305_SHA256:TLS_AES_128_GCM_SHA256 OS_WANT=TLS_CHACHA20_POLY1305_SHA256 \
+  os_c "openssl s_client (ChaCha20-Poly1305 first) -> clever server" 3 X25519MLKEM768 "printf 'chacha first\\n'" 'chacha first'
+OS_CS=TLS_CHACHA20_POLY1305_SHA256 OS_WANT=TLS_CHACHA20_POLY1305_SHA256 \
+  os_c "openssl s_client (ChaCha20-Poly1305 only, X25519 share) -> clever server: HelloRetryRequest" 2 X25519:X25519MLKEM768 "printf 'retry chacha\\n'" 'retry chacha'
+# a client offering neither suite: handshake_failure, and the server reports a failure
+P=$(free_port)
+$CLI server --port $P --cert $C/ed25519.der --seed $C/ed25519.seed --groups 3 2>$T/s.err & sp=$!; pids+=($sp)
+wait_listen $P
+echo | $OSSL s_client -connect 127.0.0.1:$P -tls1_3 -groups X25519MLKEM768 -ciphersuites TLS_AES_256_GCM_SHA384 \
+  -CAfile $C/ca.pem -servername localhost >$T/o.out 2>$T/o.err
+wait $sp; src=$?
+echo "== openssl s_client (AES-256-GCM only) -> clever server: refused"; show server $T/s.err; grep -i alert $T/o.err | head -2 | sed 's/^/    s_client: /'
+ok=0; [[ $src -ne 0 ]] && grep -qi "handshake failure" $T/o.err && ok=1
+verdict "openssl s_client (AES-256-GCM only) -> clever server: refused with handshake_failure" $ok
 
 # ---- rustls ----
 c_rs() { # name rustls-server-group-args client-args...
