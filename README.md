@@ -48,13 +48,13 @@ through LLVM).
 | | |
 |---|---|
 | version | TLS 1.3 only (`supported_versions`); a TLS 1.2 or older ServerHello is refused (`protocol_version`, or `illegal_parameter` when its random carries the downgrade sentinel) |
-| cipher suite | client: TLS_AES_128_GCM_SHA256 (offered first: hardware AES and carry-less multiply, `src/gcm.clvr`) and TLS_CHACHA20_POLY1305_SHA256; server: TLS_CHACHA20_POLY1305_SHA256 only |
+| cipher suite | TLS_AES_128_GCM_SHA256 (`src/gcm.clvr`) and TLS_CHACHA20_POLY1305_SHA256, both roles. Which is preferred depends on the build (`aesHardware()`, decided when the C is compiled): where AES-GCM runs on the AES and carry-less multiply instructions (arm64 with `__ARM_FEATURE_AES`, as on Apple silicon; x86 with `-maes -mpclmul`) the client offers AES-128-GCM first and the server takes it unless the client lists ChaCha20-Poly1305 first; elsewhere (wasm, `-DCLEVER_NO_HW`, a Linux build without CPU flags), where AES-GCM runs on its constant-time reference about 16 times slower, the client offers ChaCha20-Poly1305 first and the server takes it whenever it is offered, and AES-128-GCM only when it is all the client offers |
 | key exchange | X25519MLKEM768 (0x11ec: ML-KEM-768 then X25519, 64-byte shared secret) and X25519 (0x001d); the client may share both at once (one X25519 key for both, as draft-ietf-tls-ecdhe-mlkem allows) or one and be asked for the other (HelloRetryRequest); an all-zero X25519 result and an encapsulation key failing FIPS 203's modulus check are refused |
 | server signature | Ed25519 (0x0807) |
 | server certificates the client accepts | Ed25519 or ECDSA P-256 (CertificateVerify 0x0807 or 0x0403), issued by the one configured trust anchor (Ed25519 or ECDSA P-256 with SHA-256) or that anchor itself (pinned); checked: issuer, signature, validity period (when the caller gives the time), subjectAltName host name (exact or a leftmost-label wildcard), keyUsage and extKeyUsage, unknown critical extensions. Intermediate certificates are not followed. |
 | messages | ClientHello, ServerHello, HelloRetryRequest (cookie echoed), EncryptedExtensions, CertificateRequest (answered with an empty Certificate), Certificate, CertificateVerify, Finished, KeyUpdate (both ways, with or without a request; 32 in a row without data at most), NewSessionTicket (ignored), alerts, close_notify |
 | middlebox compatibility | a 32-byte legacy_session_id; one ChangeCipherSpec sent; the peer's (the single byte 1, unprotected, during the handshake) dropped |
-| not supported | PSK, resumption, 0-RTT (a server skips the early data it cannot read), client certificates, ALPN, AES-256-GCM, AES-GCM on the server, other signature schemes, certificate chains, revocation |
+| not supported | PSK, resumption, 0-RTT (a server skips the early data it cannot read), client certificates, ALPN, AES-256-GCM, other signature schemes, certificate chains, revocation |
 
 Strictness: lengths must add up exactly, an extension may appear once, nothing that was not
 offered may come back (`unsupported_extension`), a handshake message may not span a key

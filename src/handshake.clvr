@@ -6,8 +6,9 @@ package tls13
 // extensions appear once), acts, and returns OK, OK_BOUNDARY or an alert. Messages are
 // built in the work buffer at WK_MSG and leave as records through record.clvr.
 //
-// What is negotiated: TLS 1.3 only (supported_versions), TLS_CHACHA20_POLY1305_SHA256
-// only, X25519MLKEM768 and/or X25519, Ed25519 (0x0807) for the server's signature and
+// What is negotiated: TLS 1.3 only (supported_versions), TLS_AES_128_GCM_SHA256 or
+// TLS_CHACHA20_POLY1305_SHA256 (AES-128-GCM preferred only where it runs on the AES and
+// carry-less multiply instructions, `aesHardware()`), X25519MLKEM768 and/or X25519, Ed25519 (0x0807) for the server's signature and
 // Ed25519 or ecdsa_secp256r1_sha256 (0x0403) accepted from a server, no PSK, no early
 // data, no client certificate (a CertificateRequest is answered with an empty
 // Certificate). Middlebox compatibility (§D.4): a 32-byte legacy_session_id, one
@@ -162,10 +163,13 @@ fun buildClientHello(st: &Bytes, wk: &mut Bytes): U64 {
   p = putSt(wk, p, st, ST_CRANDOM, 32u64)
   p = put8(wk, p, 32u64)
   p = putSt(wk, p, st, ST_SID, 32u64)
-  // AES-128-GCM first (hardware AES and carry-less multiply), then ChaCha20-Poly1305
+  // AES-128-GCM first where it runs on the AES and carry-less multiply instructions; where
+  // it runs on the constant-time reference (wasm, -DCLEVER_NO_HW, a build without the CPU
+  // flags) ChaCha20-Poly1305 first, which is then about 16 times faster
+  val aesFirst = aesHardware()
   p = put16(wk, p, 4u64)
-  p = put16(wk, p, CS_AES_128_GCM)
-  p = put16(wk, p, CS_CHACHA20_POLY1305)
+  p = put16(wk, p, if (aesFirst) { CS_AES_128_GCM } else { CS_CHACHA20_POLY1305 })
+  p = put16(wk, p, if (aesFirst) { CS_CHACHA20_POLY1305 } else { CS_AES_128_GCM })
   p = put8(wk, p, 1u64)
   p = put8(wk, p, 0u64)
   val extAt = p
@@ -596,8 +600,11 @@ private fun serverClientHello(st: &mut Bytes, wk: &mut Bytes, ks: &mut Array<Sec
   q = sidAt +% sidLen
   val csLen = rd16(st, q)
   if (csLen < 2u64 || (csLen & 1u64) != 0u64 || csLen > end - q - 2u64) { return A_DECODE_ERROR }
-  // the suite: AES-128-GCM when offered, unless the client lists ChaCha20-Poly1305 before it
-  // (a client without AES instructions says so that way); else ChaCha20-Poly1305
+  // the suite: ChaCha20-Poly1305 when offered and this build's AES-GCM runs on the reference
+  // body (`aesHardware()` false); else AES-128-GCM when offered, unless the client lists
+  // ChaCha20-Poly1305 before it (a client without AES instructions says so that way); else
+  // ChaCha20-Poly1305. A second ClientHello gets the same answer (the same build, the same
+  // list), which the check below requires (§4.1.4).
   val none = 0x10000u64
   var aesAt = none
   var chachaAt = none
@@ -606,7 +613,8 @@ private fun serverClientHello(st: &mut Bytes, wk: &mut Bytes, ks: &mut Array<Sec
     if (cs == CS_AES_128_GCM && aesAt == none) { aesAt = i }
     if (cs == CS_CHACHA20_POLY1305 && chachaAt == none) { chachaAt = i }
   }
-  val suite = if (aesAt != none && aesAt < chachaAt) { CS_AES_128_GCM }
+  val suite = if (chachaAt != none && !aesHardware()) { CS_CHACHA20_POLY1305 }
+    else if (aesAt != none && aesAt < chachaAt) { CS_AES_128_GCM }
     else if (chachaAt != none) { CS_CHACHA20_POLY1305 } else { 0u64 }
   q = q +% 2u64 +% csLen
   if (end - q < 1u64) { return A_DECODE_ERROR }

@@ -5,13 +5,17 @@
 # certificate the client verifies (Ed25519 by an Ed25519 CA, P-256 by an Ed25519 CA,
 # Ed25519 by a P-256 CA), and two refusals.
 #
-#   tests/interop.sh TLS_CLI RUSTLS_PEER
+#   tests/interop.sh TLS_CLI RUSTLS_PEER [TLS_CLI_NOHW]
+#
+# TLS_CLI_NOHW, a build with -DCLEVER_NO_HW (AES-GCM on its reference body), adds the server's
+# suite choice without AES instructions: ChaCha20-Poly1305 whenever offered.
 #
 # Each check prints PASS or FAIL with the peer's view (OpenSSL's -msg trace confirms the
 # KeyUpdates); exit 0 when every check passes.
 set -uo pipefail
 CLI=$1
 PEER=$2
+CLI_NOHW=${3:-}
 here=$(cd "$(dirname "$0")/.." && pwd)
 C=$here/tests/certs
 OSSL=${OPENSSL:-/opt/homebrew/bin/openssl}
@@ -83,7 +87,7 @@ os_c() { # name server-groups s_client-groups stdin-command want [server args] -
   [[ ${1:-} == -- ]] && shift
   cargs=("$@")
   local P; P=$(free_port)
-  $CLI server --port $P --cert $C/ed25519.der --seed $C/ed25519.seed --groups $sg ${sargs[@]+"${sargs[@]}"} 2>$T/s.err & local sp=$!; pids+=($sp)
+  ${SRV_CLI:-$CLI} server --port $P --cert $C/ed25519.der --seed $C/ed25519.seed --groups $sg ${sargs[@]+"${sargs[@]}"} 2>$T/s.err & local sp=$!; pids+=($sp)
   wait_listen $P
   ( eval "$input"; sleep 1 ) | $OSSL s_client -connect 127.0.0.1:$P -tls1_3 -groups $og \
     -ciphersuites "${OS_CS:-TLS_AES_128_GCM_SHA256:TLS_CHACHA20_POLY1305_SHA256}" -CAfile $C/ca.pem -servername localhost \
@@ -114,6 +118,16 @@ OS_CS=TLS_CHACHA20_POLY1305_SHA256:TLS_AES_128_GCM_SHA256 OS_WANT=TLS_CHACHA20_P
   os_c "openssl s_client (ChaCha20-Poly1305 first) -> clever server" 3 X25519MLKEM768 "printf 'chacha first\\n'" 'chacha first'
 OS_CS=TLS_CHACHA20_POLY1305_SHA256 OS_WANT=TLS_CHACHA20_POLY1305_SHA256 \
   os_c "openssl s_client (ChaCha20-Poly1305 only, X25519 share) -> clever server: HelloRetryRequest" 2 X25519:X25519MLKEM768 "printf 'retry chacha\\n'" 'retry chacha'
+# without AES instructions (-DCLEVER_NO_HW) the server takes ChaCha20-Poly1305 whenever it is
+# offered, also listed second, and AES-128-GCM only when it is all the client offers
+if [[ -n $CLI_NOHW ]]; then
+  SRV_CLI=$CLI_NOHW OS_WANT=TLS_CHACHA20_POLY1305_SHA256 \
+    os_c "openssl s_client (AES-128-GCM first) -> clever server without AES instructions" 3 X25519MLKEM768 "printf 'no hw\\n'" 'no hw'
+  SRV_CLI=$CLI_NOHW OS_CS=TLS_AES_128_GCM_SHA256 OS_WANT=TLS_AES_128_GCM_SHA256 \
+    os_c "openssl s_client (AES-128-GCM only) -> clever server without AES instructions" 3 X25519MLKEM768 "printf 'aes only\\n'" 'aes only'
+  SRV_CLI=$CLI_NOHW OS_WANT=TLS_CHACHA20_POLY1305_SHA256 \
+    os_c "openssl s_client (AES-128-GCM first, X25519 share) -> clever server without AES instructions: HelloRetryRequest" 2 X25519:X25519MLKEM768 "printf 'retry no hw\\n'" 'retry no hw'
+fi
 # a client offering neither suite: handshake_failure, and the server reports a failure
 P=$(free_port)
 $CLI server --port $P --cert $C/ed25519.der --seed $C/ed25519.seed --groups 3 2>$T/s.err & sp=$!; pids+=($sp)
