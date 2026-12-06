@@ -1,7 +1,7 @@
 package tls13
 
-import crypto.{keccakF1600, keccakF1600x2, shake128Start, sha3_256, sha3_512Secret, shake256Secret,
-  mlkemNtt, mlkemInvNttMont, mlkemMulAcc, mlkemAccReduce, mlkemAccReduceAdd, mlkemAdd, mlkemCbd2,
+import crypto.hash.{keccakF1600, keccakF1600x2, shake128Start, sha3_256, sha3_512Secret, shake256Secret}
+import crypto.pq.{mlkemNtt, mlkemInvNttMont, mlkemMulAcc, mlkemAccReduce, mlkemAccReduceAdd, mlkemAdd, mlkemCbd2,
   mlkemEncode12, mlkemDecode12, mlkemDecodeDecompress10, mlkemDecodeDecompress4, mlkemAddMessage,
   mlkemSubToMessage}
 

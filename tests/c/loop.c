@@ -100,6 +100,16 @@ static int transfer(conn *a, conn *b, wire *w, int a_is_client, size_t n) {
   return (w->got == n && memcmp(msg, got, n) == 0) ? 0 : 1;
 }
 
+/* The suite both sides must agree on (tls13_status bit 56: AES-128-GCM): AES-128-GCM where
+ * this build runs it on the AES and carry-less multiply instructions (aesHardware()), else
+ * ChaCha20-Poly1305, which is then much faster. run.sh builds this file both ways. */
+#if (defined(__ARM_FEATURE_AES) || (defined(__AES__) && defined(__PCLMUL__))) && !defined(CLEVER_NO_HW)
+#define WANT_AES 1
+#else
+#define WANT_AES 0
+#endif
+#define ST_AES (1ull << 56)
+
 static void test_config(const char *what, const cfg *g, unsigned want_group, int want_hrr) {
   conn c, s;
   conn_alloc(&c); conn_alloc(&s);
@@ -110,6 +120,9 @@ static void test_config(const char *what, const cfg *g, unsigned want_group, int
     CHECK(status_group(cs) == want_group && status_group(ss) == want_group, "%s: group %x/%x, want %x", what,
           status_group(cs), status_group(ss), want_group);
     CHECK(!!(cs & ST_HRR) == want_hrr && !!(ss & ST_HRR) == want_hrr, "%s: HelloRetryRequest", what);
+    CHECK(!!(cs & ST_AES) == WANT_AES && !!(ss & ST_AES) == WANT_AES, "%s: suite %s/%s, want %s", what,
+          (cs & ST_AES) ? "AES-128-GCM" : "ChaCha20-Poly1305", (ss & ST_AES) ? "AES-128-GCM" : "ChaCha20-Poly1305",
+          WANT_AES ? "AES-128-GCM" : "ChaCha20-Poly1305");
     size_t sizes[] = {1, 2, 15, 16, 17, 100, 1000, 16383, 16384, 16385, 40000, 100000, 262144};
     for (size_t i = 0; i < sizeof sizes / sizeof *sizes; i++) {
       CHECK(transfer(&c, &s, &ab, 1, sizes[i]) == 0, "%s: client -> server %zu", what, sizes[i]);

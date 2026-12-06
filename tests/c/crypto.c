@@ -134,6 +134,20 @@ static void test_inner(int rounds) {
     for (size_t i = 0; i < n; i++) if (p[i]) want = i + 1;
     CHECK(unit_inner_end(p, n) == want, "inner end of %zu bytes", n);
   }
+  /* one non-zero byte at every position: either side of each 8-byte word and 64-byte block
+     edge, all-zero inputs, and a whole 2^14 + 1 byte inner plaintext */
+  static const size_t lens[] = {0, 1, 7, 8, 9, 63, 64, 65, 71, 72, 127, 128, 129, 191, 192, 200, 16385};
+  for (size_t li = 0; li < sizeof lens / sizeof lens[0]; li++) {
+    size_t n = lens[li];
+    memset(p, 0, n);
+    CHECK(unit_inner_end(p, n) == 0, "inner end of %zu zero bytes", n);
+    for (size_t k = 0; k < n; k++) {
+      memset(p, 0, n);
+      p[k] = (uint8_t)(1u << (k % 8));
+      if (k >= 64) p[k - 64] = 0x17;          /* an earlier non-zero block */
+      CHECK(unit_inner_end(p, n) == k + 1, "inner end of %zu bytes, last non-zero at %zu", n, k);
+    }
+  }
 }
 
 /* ---- Ed25519 ---- */

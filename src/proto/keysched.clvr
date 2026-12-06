@@ -1,5 +1,8 @@
 package tls13
 
+import self.crypto.*
+import self.wire.*
+
 // The key schedule of RFC 8446 §7.1 for TLS_CHACHA20_POLY1305_SHA256 without a PSK, the
 // transcript hash (§4.4.1), and the Finished MACs (§4.4.4). Secrets move between the
 // connection's key store and local `Secret<..>` arrays (a call never reads and writes the

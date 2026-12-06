@@ -15,10 +15,11 @@
 #     schedule step of RFC 8448's two handshakes, and both handshakes through the engine's
 #     own transcript and key schedule code, byte for byte
 #  4. primitives (tests/c/crypto.c) against RFC 8439/8032 and OpenSSL's libcrypto
-#  5. the engine against itself (tests/c/loop.c), -O2 and ASan/UBSan
+#  5. the engine against itself (tests/c/loop.c), -O2 and ASan/UBSan, and with -DCLEVER_NO_HW
+#     (AES-GCM on its reference body: both sides must pick ChaCha20-Poly1305)
 #  6. live interop (tests/interop.sh) with OpenSSL 4.1.0 and rustls, both directions
-#  7. fuzzing (tests/c/fuzz.c under ASan/UBSan; the same cases in both wasm modules,
-#     tests/wasm/fuzz.mjs)
+#  7. fuzzing (tests/c/fuzz.c under ASan/UBSan; cases from a -DCLEVER_NO_HW build replayed in
+#     both wasm modules, tests/wasm/fuzz.mjs)
 #  8. dist/ is what tools/dist.sh makes of the sources now; tests/unit/clever.lock is current
 #
 # Needs clang, node, python3, cargo (offline, for rustls), wasm2wat (wabt) and OpenSSL 4.1.0
@@ -41,7 +42,7 @@ $OPENSSL version | grep -q '^OpenSSL 4\.1\.0' || fail "OpenSSL 4.1.0 is needed a
 
 step "obligations"
 $C check src/api.clvr > /dev/null
-for f in $(grep -l '^law' src/*.clvr); do
+for f in $(grep -l '^law' $(find src -name '*.clvr' | sort)); do
   tools/heavy.sh tools/prove.sh "$f" "$OUT/$(basename "$f" .clvr).proofs.json" > "$OUT/prove.log" 2>&1 \
     || { cat "$OUT/prove.log"; fail "clever prove $f"; }
   if grep -Eq '^(FAILED|failed|unproven)' "$OUT/prove.log"; then cat "$OUT/prove.log"; fail "a law of $f is not proven"; fi
@@ -85,19 +86,26 @@ clang -O2 -w -I "$OUT" -I tests/c tests/c/loop.c "$OUT/tls13.c" -o "$OUT/loop"
 "$OUT/loop" tests/certs
 clang -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -w -I "$OUT" -I tests/c tests/c/loop.c "$OUT/tls13.c" -o "$OUT/loop-asan"
 "$OUT/loop-asan" tests/certs
+# AES-GCM on its reference body (as on wasm, or a build without the CPU flags): both sides
+# prefer ChaCha20-Poly1305 (loop.c checks the suite of every handshake)
+clang -O2 -w -DCLEVER_NO_HW -I "$OUT" -I tests/c tests/c/loop.c "$OUT/tls13.c" -o "$OUT/loop-nohw"
+"$OUT/loop-nohw" tests/certs
 
 step "interop: OpenSSL 4.1.0 and rustls"
 tools/heavy.sh bench/rust/build.sh out/rust > /dev/null
 clang -O2 -w -I "$OUT" -I tests/c tools/tls_cli.c "$OUT/tls13.c" -o "$OUT/tls_cli"
-OPENSSL=$OPENSSL tests/interop.sh "$OUT/tls_cli" out/rust/rustls_peer > "$OUT/interop.log" 2>&1 || { grep -E '^(FAIL|==)' "$OUT/interop.log"; fail "interop"; }
+clang -O2 -w -DCLEVER_NO_HW -I "$OUT" -I tests/c tools/tls_cli.c "$OUT/tls13.c" -o "$OUT/tls_cli-nohw"
+OPENSSL=$OPENSSL tests/interop.sh "$OUT/tls_cli" out/rust/rustls_peer "$OUT/tls_cli-nohw" > "$OUT/interop.log" 2>&1 || { grep -E '^(FAIL|==)' "$OUT/interop.log"; fail "interop"; }
 tail -1 "$OUT/interop.log"
 
 step "fuzzing under ASan/UBSan, then the same cases in both wasm modules"
 clang -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -w -I "$OUT" -I tests/c tests/c/fuzz.c "$OUT/tls13.c" -o "$OUT/fuzz-asan"
-clang -O2 -w -I "$OUT" -I tests/c tests/c/fuzz.c "$OUT/tls13.c" -o "$OUT/fuzz"
 if [[ $full == 1 ]]; then seeds=(101 102 103); n=100000; wn=100000; else seeds=(101); n=30000; wn=3000; fi
 for s in "${seeds[@]}"; do tools/heavy.sh "$OUT/fuzz-asan" -n $n -s $s tests/certs | tail -1; done
-"$OUT/fuzz" -d $wn -s 201 tests/certs "$OUT/wcases.bin" | tail -1
+# the wasm modules run AES-GCM's reference body (aesHardware() is false), so their cases come
+# from a native build that does too: the same suite choice, the same bytes
+clang -O2 -w -DCLEVER_NO_HW -I "$OUT" -I tests/c tests/c/fuzz.c "$OUT/tls13.c" -o "$OUT/fuzz-nohw"
+"$OUT/fuzz-nohw" -d $wn -s 201 tests/certs "$OUT/wcases.bin" | tail -1
 tools/heavy.sh node tests/wasm/fuzz.mjs tests/certs "$OUT/wcases.bin" "$OUT/tls13.direct.wasm" "$OUT/tls13.llvm.wasm"
 
 step "dist/ and clever.lock are current"

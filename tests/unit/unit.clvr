@@ -6,7 +6,8 @@ import tls13.{hmac, hkdfExtract, hkdfExpand, expandLabel, sha512Two, sha256Secre
 import tls13.{thReset, thAddWk, thHrrRestart, thHash, keyHandshake, keyApplication, finishedMac, installKeys,
   stSet, ST_SHARED_LEN, ST_SIZE, KS_SHARED, KS_C_HS, KS_S_HS, KS_MASTER, KS_C_AP, KS_S_AP, KS_W_KEY, KS_W_IV}
 import tls13.{x25519Base}
-import crypto.{mlkem768Keygen, mlkem768Encaps, mlkem768Decaps, x25519_base}
+import crypto.pq.{mlkem768Keygen, mlkem768Encaps, mlkem768Decaps}
+import crypto.ec.x25519_base
 
 // Test entry points over the tls13 package's internals, for the gate (tests/c/*.c): each
 // takes and returns plain bytes so the C tests can compare against published vectors.
@@ -142,7 +143,7 @@ export fun unit_schedule(out: &mut Array<Secret<U8>, 272>, st: &mut Bytes, msgs:
   }
   val secrets: Array<U64, 4> = [KS_S_HS, KS_C_HS, KS_S_AP, KS_C_AP]
   for (j in 0u64 until 4u64) {
-    if (!installKeys(ks, secrets[j], KS_W_KEY, KS_W_IV)) { return false }
+    if (!installKeys(ks, secrets[j], KS_W_KEY, KS_W_IV, false)) { return false }
     for (i in 0u64 until 12u64) { out[224u64 + 12u64 * j + i] = ks[KS_W_IV + i] }
   }
   true

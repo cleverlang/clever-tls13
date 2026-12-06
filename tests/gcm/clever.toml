@@ -1,0 +1,9 @@
+[package]
+name = "gcmtest"
+
+[deps]
+tls13 = { path = "../.." }
+
+[[bin]]
+name = "gcmtest"
+entry = "main.clvr"

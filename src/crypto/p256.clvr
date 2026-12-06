@@ -1,6 +1,6 @@
 package tls13
 
-import crypto.{P256, P256Fp, P256Fn}
+import crypto.ec.{P256, P256Fp, P256Fn}
 
 // ECDSA verification on P-256 (SEC 1 §4.1.4, FIPS 186-5): the certificate signatures and
 // CertificateVerify of servers with P-256 keys (ecdsa_secp256r1_sha256). Public data only,

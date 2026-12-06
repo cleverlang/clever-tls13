@@ -1,8 +1,11 @@
 /* The in-process benchmark: Clever (dist/clever_tls13.c), OpenSSL 4.1.0 (bench/c/ossl.c,
  * libssl over a BIO pair) and rustls 0.23.46 with aws-lc-rs (bench/rust, librustls_shim.a),
  * in one process on the same certificates and inputs. All three: TLS 1.3 only,
- * TLS_CHACHA20_POLY1305_SHA256, one key exchange group, an Ed25519 server certificate
+ * one cipher suite (BENCH_SUITE: aes, the default, TLS_AES_128_GCM_SHA256; or chacha,
+ * TLS_CHACHA20_POLY1305_SHA256), one key exchange group, an Ed25519 server certificate
  * issued by an Ed25519 CA, the client verifying it for "localhost", no resumption.
+ * Two Clever engines always agree on AES-128-GCM (the client lists it first and the server
+ * takes the client's order), so with BENCH_SUITE=chacha the records workload is skipped.
  *
  *   bench ROUNDS MS CERTDIR [handshake|records|all]
  *
@@ -28,6 +31,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/qos.h>
 #include <time.h>
 
@@ -113,7 +117,10 @@ static int cl_records_setup(void) {
   if (tls13_client_new(rc.st, rc.sl, rc.wk, rc.wl, rc.ks, ent, 160, (const uint8_t *)"localhost", 9, ca_der, ca_n,
                        cl_groups, cl_groups, 0)) return 1;
   for (int i = 0; i < 8; i++) { move(&rc, &rs, NULL, NULL, 0, -1); move(&rs, &rc, NULL, NULL, 0, -1); }
-  return !(conn_status(&rc) & conn_status(&rs) & ST_HS_DONE);
+  uint64_t s = conn_status(&rc);
+  if (!(s & conn_status(&rs) & ST_HS_DONE)) return 1;
+  if (!((s >> 56) & 1)) { printf("records: the Clever pair did not negotiate AES-128-GCM\n"); return 1; }
+  return 0;
 }
 
 static int cl_records(const uint8_t *msg, size_t len, uint8_t *out) {
@@ -131,6 +138,7 @@ static int cl_records(const uint8_t *msg, size_t len, uint8_t *out) {
 
 /* ---- the workloads ---- */
 
+static int suite_aes;                  /* BENCH_SUITE */
 static int rounds, only = -1;          /* only: profile one implementation (BENCH_ONLY) */
 static double ms;
 
@@ -253,6 +261,9 @@ int main(int argc, char **argv) {
   snprintf(cert_pem, sizeof cert_pem, "%s/ed25519.pem", dir);
   snprintf(key_pem, sizeof key_pem, "%s/ed25519.key.pem", dir);
 
+  if (!getenv("BENCH_SUITE")) setenv("BENCH_SUITE", "aes", 1);   /* read by ossl.c and the rustls shim */
+  suite_aes = !strcasecmp(getenv("BENCH_SUITE"), "aes");
+  printf("# suite %s\n", suite_aes ? "TLS_AES_128_GCM_SHA256" : "TLS_CHACHA20_POLY1305_SHA256");
   conn_alloc(&hc); conn_alloc(&hs); conn_alloc(&rc); conn_alloc(&rs);
   const char *g = getenv("BENCH_GROUP");         /* profiling: one group */
   if (!strcmp(what, "all") || !strcmp(what, "handshake")) {
@@ -260,6 +271,7 @@ int main(int argc, char **argv) {
     if (!g || atoi(g) == 1) bench_handshake(1);
   }
   if (!strcmp(what, "all") || !strcmp(what, "records")) {
+    if (!suite_aes) { printf("records: skipped (BENCH_SUITE=chacha; two Clever engines agree on AES-128-GCM)\n"); return 0; }
     size_t sizes[] = {64, 1024, 16384, 1 << 20};
     const char *one = getenv("BENCH_SIZE");      /* profiling: one size */
     for (int i = 0; i < 4; i++) if (!one || (size_t)atol(one) == sizes[i]) bench_records(sizes[i]);

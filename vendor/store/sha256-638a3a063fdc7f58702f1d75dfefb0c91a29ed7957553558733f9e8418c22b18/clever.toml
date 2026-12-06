@@ -1,0 +1,5 @@
+# The crypto library as one package (SPEC-v3 §8.1): `import crypto.sha256`.
+# Helpers whose names repeat across files (the SHA-2 round functions, the field
+# arithmetic of x25519 and ed25519, ...) are `private` to their file.
+[package]
+name = "crypto"

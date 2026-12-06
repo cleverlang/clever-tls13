@@ -1,6 +1,6 @@
 package tls13
 
-import crypto.{sha256CompressHw, sha512CompressHw}
+import crypto.hash.{sha256CompressHw, sha512CompressHw}
 
 // SHA-256 and SHA-512 over public data (FIPS 180-4) on crypto's compression functions
 // (the ARMv8 SHA instructions where the target has them). The transcript hash, the

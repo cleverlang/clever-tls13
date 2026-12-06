@@ -1,5 +1,7 @@
 package tls13
 
+import self.crypto.*
+
 // X.509 v3 (RFC 5280), as much as a client pinning one trust anchor needs: a strict DER
 // reader, the fields of a certificate, and the checks on the server's end-entity
 // certificate. The trust model is one configured certificate (a CA, or the server's own

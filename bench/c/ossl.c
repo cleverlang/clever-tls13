@@ -19,10 +19,16 @@
 #include <openssl/x509_vfy.h>
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <strings.h>
 
 static const char *const group_names[2] = {"X25519", "X25519MLKEM768"};
-static const char suite[] = "TLS_CHACHA20_POLY1305_SHA256";
+/* BENCH_SUITE=aes: TLS_AES_128_GCM_SHA256; otherwise TLS_CHACHA20_POLY1305_SHA256 */
+static const char *suite(void)
+{
+    const char *e = getenv("BENCH_SUITE");
+    return e && !strcasecmp(e, "aes") ? "TLS_AES_128_GCM_SHA256" : "TLS_CHACHA20_POLY1305_SHA256";
+}
 static const char host[] = "localhost";
 
 static int g_group = -1;
@@ -49,7 +55,7 @@ static int ctx_common(SSL_CTX *ctx, int group)
      * left at OpenSSL's default, which is on. */
     return SSL_CTX_set_min_proto_version(ctx, TLS1_3_VERSION)
         && SSL_CTX_set_max_proto_version(ctx, TLS1_3_VERSION)
-        && SSL_CTX_set_ciphersuites(ctx, suite)
+        && SSL_CTX_set_ciphersuites(ctx, suite())
         && SSL_CTX_set1_groups_list(ctx, group_names[group])
         && SSL_CTX_set_num_tickets(ctx, 0)
         && (SSL_CTX_set_options(ctx, SSL_OP_NO_TICKET) & SSL_OP_NO_TICKET)

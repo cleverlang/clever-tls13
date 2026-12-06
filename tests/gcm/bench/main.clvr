@@ -1,0 +1,37 @@
+package gcmbench
+
+// gcmbench: opens 16 KiB records with AES-128-GCM and ChaCha20-Poly1305; prints MB/s
+import tls13.{gcmSeal, gcmOpen, aeadSeal, aeadOpen}
+
+fun main(io: Io): U8 {
+  val (out, err, inp, fs, clock, rng, net, args) = io
+  val n = 16384u64
+  var pt = Bytes.zeros(n)
+  for (i in 0u64 until n) { pt[i] = (i *% 7u64).truncU8() }
+  var ct = Bytes.zeros(n)
+  var back = Bytes.zeros(n)
+  var k16: Array<Secret<U8>, 16> = [3u8; 16]
+  var k32: Array<Secret<U8>, 32> = [3u8; 32]
+  val iv: Array<U8, 12> = [1; 12]
+  val aad: Array<U8, 5> = [23u8, 3u8, 3u8, 64u8, 17u8]
+  var tag: Array<U8, 16> = [0; 16]
+  val reps = 20000u64
+  gcmSeal(ct, tag, k16, iv, aad, pt)
+  var ok = 0u64
+  var t0 = clock.now()
+  for (r in 0u64 until reps) { if (gcmOpen(back, tag, k16, iv, aad, ct)) { ok = ok + 1u64 } }
+  var dt = clock.now() - t0
+  val g = n * reps * 1000u64 / dt
+  aeadSeal(ct, tag, k32, iv, aad, pt)
+  t0 = clock.now()
+  for (r in 0u64 until reps) { if (aeadOpen(back, tag, k32, iv, aad, ct)) { ok = ok + 1u64 } }
+  dt = clock.now() - t0
+  val c = n * reps * 1000u64 / dt
+  t0 = clock.now()
+  for (r in 0u64 until reps) { gcmSeal(ct, tag, k16, iv, aad, pt) }
+  dt = clock.now() - t0
+  val gs = n * reps * 1000u64 / dt
+  val l = "16 KiB records: AES-128-GCM open $g MB/s, seal $gs MB/s; ChaCha20-Poly1305 open $c MB/s ($ok ok)"
+  out.println(l.utf8)
+  0u8
+}

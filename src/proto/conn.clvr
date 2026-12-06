@@ -1,5 +1,8 @@
 package tls13
 
+import self.crypto.*
+import self.wire.*
+
 // A connection's byte streams: records in (reassembled in st[ST_IN, ..), opened into the
 // work buffer, handshake messages reassembled in st[ST_HS, ..)), records out
 // (st[ST_OUT, ..)), application data, alerts, closure. Sans-I/O: the caller moves the

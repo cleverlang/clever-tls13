@@ -1,6 +1,6 @@
 package tls13
 
-import crypto.{scReduceSecret, scAddSecret, scCondSubLSecret, feInvertSecret,
+import crypto.ec.{scReduceSecret, scAddSecret, scCondSubLSecret, feInvertSecret,
   feMulSecret, feToBytesSecret}
 
 // Ed25519 signing (RFC 8032 §5.1.5, §5.1.6) for the server's CertificateVerify. The seed,

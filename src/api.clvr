@@ -1,5 +1,9 @@
 package tls13
 
+public import self.crypto.*
+public import self.wire.*
+public import self.proto.*
+
 // The exports: a TLS 1.3 client and server as a sans-I/O engine. The caller owns all
 // memory: a connection is three buffers of the sizes below (state and work, public; keys,
 // secret), and the caller supplies the randomness (ENTROPY_LEN bytes from a CSPRNG per
@@ -196,12 +200,14 @@ export fun tls13_close(st: &mut Bytes, wk: &mut Bytes, ks: &Array<Secret<U8>, 30
 // bit 3 failed (fatal alert sent or received), bit 4 a HelloRetryRequest happened, bit 5
 // application data waiting to be read; bits 8..16 the alert (sent: its description;
 // received: 256 + it); bits 24..40 the negotiated group; bits 40..56 the server's
-// signature scheme (client). An error when not a connection.
+// signature scheme (client); bit 56 the cipher suite is TLS_AES_128_GCM_SHA256 (else
+// TLS_CHACHA20_POLY1305_SHA256). An error when not a connection.
 @noabort(strict)
 export fun tls13_status(st: &Bytes, wk: &Bytes): U64 {
   if (!live(st, wk)) { return TLS13_ERR_STATE }
   val f = stGet(st, ST_FLAGS)
   val waiting = stGet(st, ST_APP_LEN) > stGet(st, ST_APP_POS)
   (f & 31u64) | (if (waiting) { 32u64 } else { 0u64 }) | ((stGet(st, ST_ALERT) & 0x1FFu64) << 8) |
-    ((stGet(st, ST_GROUP) & 0xFFFFu64) << 24) | ((stGet(st, ST_PEER_SIG) & 0xFFFFu64) << 40)
+    ((stGet(st, ST_GROUP) & 0xFFFFu64) << 24) | ((stGet(st, ST_PEER_SIG) & 0xFFFFu64) << 40) |
+    (if (suiteAes(st)) { 1u64 << 56 } else { 0u64 })
 }
