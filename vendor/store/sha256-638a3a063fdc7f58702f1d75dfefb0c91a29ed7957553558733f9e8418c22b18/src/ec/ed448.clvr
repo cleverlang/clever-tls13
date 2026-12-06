@@ -1,5 +1,8 @@
 package crypto
 
+import self.field.MontField
+import self.hash.shake256
+
 // Ed448 signature verification (RFC 8032 §5.2: edwards448, SHAKE256, cofactor 4) on the
 // curve kit's `TwistedEdwards` (lib/crypto/edwards.clvr) over `MontField` fields with
 // N = 7 (lib/crypto/montfield.clvr; SPEC-v3 §16.4). Verification follows §5.2.7 exactly:

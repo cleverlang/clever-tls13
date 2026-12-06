@@ -329,8 +329,8 @@ module QuadExt(F: MontField, BETA: Array<U64, F.W>, BK: U32) {
   }
   inline fun mulBetaSecret(x: &Array<Secret<U64>, F.W>): Array<Secret<U64>, F.W> =
     if (BK == 1u32) { F.negSecret(x) }
-    else if (BK == 2u32) { F.mulByGenSecret(x) }
-    else { F.mulSecret(x, BETAM) }
+  else if (BK == 2u32) { F.mulByGenSecret(x) }
+  else { F.mulSecret(x, BETAM) }
 
   inline fun addSecret(a: &Array<Secret<U64>, W>,
     b: &Array<Secret<U64>, W>): Array<Secret<U64>, W> =
@@ -717,9 +717,12 @@ module CubicExt(F: QuadExt, XI: Array<U64, F.W>, XK: U32) {
     val v0 = F.mulSecret(a0, b0)
     val v1 = F.mulSecret(a1, b1)
     val v2 = F.mulSecret(a2, b2)
-    val t12 = F.subSecret(F.subSecret(F.mulSecret(F.addSecret(a1, a2), F.addSecret(b1, b2)), v1), v2)
-    val t01 = F.subSecret(F.subSecret(F.mulSecret(F.addSecret(a0, a1), F.addSecret(b0, b1)), v0), v1)
-    val t02 = F.subSecret(F.subSecret(F.mulSecret(F.addSecret(a0, a2), F.addSecret(b0, b2)), v0), v2)
+    val t12 =
+      F.subSecret(F.subSecret(F.mulSecret(F.addSecret(a1, a2), F.addSecret(b1, b2)), v1), v2)
+    val t01 =
+      F.subSecret(F.subSecret(F.mulSecret(F.addSecret(a0, a1), F.addSecret(b0, b1)), v0), v1)
+    val t02 =
+      F.subSecret(F.subSecret(F.mulSecret(F.addSecret(a0, a2), F.addSecret(b0, b2)), v0), v2)
     join3Secret(F.addSecret(v0, mulXiSecret(t12)), F.addSecret(t01, mulXiSecret(v2)),
       F.addSecret(t02, v1))
   }

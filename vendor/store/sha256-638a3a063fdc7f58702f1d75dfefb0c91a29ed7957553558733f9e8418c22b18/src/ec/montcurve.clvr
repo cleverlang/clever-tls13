@@ -1,5 +1,7 @@
 package crypto
 
+import self.field.MontField
+
 // Montgomery curves B v^2 = u^3 + A u^2 + u over a field F and their x-only scalar
 // multiplication, the Montgomery ladder of RFC 7748 §5: `module MontgomeryLadder(F, A24,
 // BITS)` with A24 = (A - 2) / 4 (plain integer, F.W limbs) and BITS the number of scalar
@@ -97,7 +99,7 @@ module MontgomeryLadder(F: MontField, A24: Array<U64, F.W>, BITS: U32) {
 // Masking the top byte keeps only the low `keep` bits (0 < keep < 8) and never exceeds 2^keep - 1.
 law mont_mask_byte_bound(b: U8, keep: U32):
   keep == 0u32 || keep >= 8u32 ||
-    (montMaskByteSecret(b, keep) < (1u64 << keep.toU64()) &&
+  (montMaskByteSecret(b, keep) < (1u64 << keep.toU64()) &&
       montMaskByteSecret(b, keep) == (b.toU64() & ((1u64 << keep.toU64()) -% 1u64)))
   proof by
     simp
@@ -106,7 +108,7 @@ law mont_mask_byte_bound(b: U8, keep: U32):
 // Extracting bit `bit < 8` matches `(b & (1 << bit)) != 0`.
 law mont_ladder_bit_spec(b: U8, bit: U32):
   bit >= 8u32 ||
-    montLadderBitSecret(b, bit) == ((b.toU64() & (1u64 << bit.toU64())) != 0u64)
+  montLadderBitSecret(b, bit) == ((b.toU64() & (1u64 << bit.toU64())) != 0u64)
   proof by
     simp
     bv

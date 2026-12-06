@@ -1,5 +1,7 @@
 package crypto
 
+import self.field.MontField
+
 // ECDSA verification and ECDH on secp256k1 (SEC 2 §2.4.1), P-256 and P-384 (FIPS 186-4
 // §D.1.2.3, §D.1.2.4; SEC 2 secp256r1 and secp384r1), as instances of the curve kit's
 // `ShortWeierstrass` (lib/crypto/weierstrass.clvr) over `MontField` base and scalar fields
@@ -101,5 +103,5 @@ export fun p384_mulg(out: &mut Array<U8, 97>, k: &Array<Secret<U8>, 48>): Bool {
 // Big-endian 32-byte and 48-byte scalar unpacking keeps limb indices and bit shifts in bounds.
 law ecdsa_scalar_unpack_bounds(i: U32):
   (i >= 32u32 || ((31u32 - i) / 8u32 < 4u32 && 8u32 * ((31u32 - i) % 8u32) < 64u32)) &&
-    (i >= 48u32 || ((47u32 - i) / 8u32 < 6u32 && 8u32 * ((47u32 - i) % 8u32) < 64u32))
+  (i >= 48u32 || ((47u32 - i) / 8u32 < 6u32 && 8u32 * ((47u32 - i) % 8u32) < 64u32))
   proof by bv

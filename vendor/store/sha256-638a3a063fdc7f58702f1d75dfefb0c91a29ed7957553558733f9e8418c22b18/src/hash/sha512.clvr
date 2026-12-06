@@ -63,7 +63,8 @@ private const IV: Array<U64, 8> = [
 
 // §3.2: ROTR^n(x) = (x >> n) | (x << (w - n)), written out for each n the standard uses.
 private fun specCh(x: Secret<U64>, y: Secret<U64>, z: Secret<U64>): Secret<U64> = (x & y) ^ (~x & z)                 // (4.8)
-private fun specMaj(x: Secret<U64>, y: Secret<U64>, z: Secret<U64>): Secret<U64> = (x & y) ^ (x & z) ^ (y & z)       // (4.9)
+private fun specMaj(x: Secret<U64>, y: Secret<U64>, z: Secret<U64>): Secret<U64> =
+  (x & y) ^ (x & z) ^ (y & z)                                                                                        // (4.9)
 private fun specBigSigma0(x: Secret<U64>): Secret<U64> =                                             // (4.10)
   ((x >> 28) | (x << 36)) ^ ((x >> 34) | (x << 30)) ^ ((x >> 39) | (x << 25))
 private fun specBigSigma1(x: Secret<U64>): Secret<U64> =                                             // (4.11)
@@ -124,8 +125,10 @@ private fun specCompress(st: &mut Array<Secret<U64>, 8>, blk: &Array<Secret<U8>,
 
 // ---- the implementation that ships ---------------------------------------------------
 
-private inline fun ch(x: Secret<U64>, y: Secret<U64>, z: Secret<U64>): Secret<U64> = z ^ (x & (y ^ z))
-private inline fun maj(x: Secret<U64>, y: Secret<U64>, z: Secret<U64>): Secret<U64> = (x & y) | (z & (x | y))
+private inline fun ch(x: Secret<U64>, y: Secret<U64>, z: Secret<U64>): Secret<U64> =
+  z ^ (x & (y ^ z))
+private inline fun maj(x: Secret<U64>, y: Secret<U64>, z: Secret<U64>): Secret<U64> =
+  (x & y) | (z & (x | y))
 private inline fun bigSigma0(x: Secret<U64>): Secret<U64> = rotr(x, 28) ^ rotr(x, 34) ^ rotr(x, 39)
 private inline fun bigSigma1(x: Secret<U64>): Secret<U64> = rotr(x, 14) ^ rotr(x, 18) ^ rotr(x, 41)
 private inline fun smallSigma0(x: Secret<U64>): Secret<U64> = rotr(x, 1) ^ rotr(x, 8) ^ (x >> 7)

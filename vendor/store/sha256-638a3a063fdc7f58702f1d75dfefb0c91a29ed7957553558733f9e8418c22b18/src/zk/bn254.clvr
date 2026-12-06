@@ -1,5 +1,8 @@
 package crypto
 
+import self.field.{MontField, QuadExt, CubicExt}
+import self.ec.ShortWeierstrass
+
 // BN-254 fields and the D-type sextic twist used by historical Zcash.
 // u² = -1, v³ = 9 + u, w² = v. Untwisting sends (x, y) to (xw², yw³).
 instance BnFp =

@@ -108,18 +108,18 @@ module PastaField(M: Array<U64, 4>) {
       val (t1, d0) = addCarry(s1, mulHi(a0, bi), false)
       val (t2, d1) = addCarry(s2, mulHi(a1, bi), d0)
       val (t3, d2) = addCarry(s3, mulHi(a2, bi), d1)
-      val (t4, _)  = addCarry(hi0, 0u64, d2)
+      val (t4, _) = addCarry(hi0, 0u64, d2)
       // k = s0 * (-m^-1 mod 2^64); r = ((s0, t1, t2, t3, t4) + k * m) / 2^64
       val k = s0 *% PINV
-      val (_, e0)  = addCarry(s0, k *% M0, false)
+      val (_, e0) = addCarry(s0, k *% M0, false)
       val (u0, e1) = addCarry(t1, k *% M1, e0)
       val (u1, e2) = addCarry(t2, 0u64, e1)
       val (u2, e3) = addCarry(t3, k *% M3, e2)
-      val (u3, _)  = addCarry(t4, mulHi(k, M3), e3)
+      val (u3, _) = addCarry(t4, mulHi(k, M3), e3)
       val (v0, f0) = addCarry(u0, mulHi(k, M0), false)
       val (v1, f1) = addCarry(u1, mulHi(k, M1), f0)
       val (v2, f2) = addCarry(u2, 0u64, f1)
-      val (v3, _)  = addCarry(u3, 0u64, f2)
+      val (v3, _) = addCarry(u3, 0u64, f2)
       r0 = v0
       r1 = v1
       r2 = v2
@@ -332,11 +332,14 @@ module PastaField(M: Array<U64, 4>) {
   }
 
   fun toMontSecret(a: Array<Secret<U64>, 4>): Array<Secret<U64>, 4> = mulSecret(a, R2)
-  fun fromMontSecret(a: Array<Secret<U64>, 4>): Array<Secret<U64>, 4> = mulSecret(a, [1u64, 0u64, 0u64, 0u64])
-  inline fun isZeroSecret(a: Array<Secret<U64>, 4>): Secret<Bool> = (a[0] | a[1] | a[2] | a[3]) == 0u64
+  fun fromMontSecret(a: Array<Secret<U64>, 4>): Array<Secret<U64>, 4> =
+    mulSecret(a, [1u64, 0u64, 0u64, 0u64])
+  inline fun isZeroSecret(a: Array<Secret<U64>, 4>): Secret<Bool> =
+    (a[0] | a[1] | a[2] | a[3]) == 0u64
   inline fun eqSecret(a: Array<Secret<U64>, 4>, b: Array<Secret<U64>, 4>): Secret<Bool> =
     ((a[0] ^ b[0]) | (a[1] ^ b[1]) | (a[2] ^ b[2]) | (a[3] ^ b[3])) == 0u64
-  inline fun negSecret(a: Array<Secret<U64>, 4>): Array<Secret<U64>, 4> = subSecret([0u64, 0u64, 0u64, 0u64], a)
+  inline fun negSecret(a: Array<Secret<U64>, 4>): Array<Secret<U64>, 4> =
+    subSecret([0u64, 0u64, 0u64, 0u64], a)
   inline fun dblSecret(a: Array<Secret<U64>, 4>): Array<Secret<U64>, 4> = addSecret(a, a)
   inline fun chooseSecret(c: Secret<Bool>, a: Array<Secret<U64>, 4>,
     b: Array<Secret<U64>, 4>): Array<Secret<U64>, 4> =

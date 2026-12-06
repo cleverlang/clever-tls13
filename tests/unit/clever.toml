@@ -2,4 +2,4 @@
 name = "unit"
 [deps]
 tls13 = { path = "../../src" }
-crypto = { hash = "sha256:19768e766c353b1986763495120152f8916b4512d322bdc1551b1e2a692610e2" }
+crypto = { hash = "sha256:638a3a063fdc7f58702f1d75dfefb0c91a29ed7957553558733f9e8418c22b18" }

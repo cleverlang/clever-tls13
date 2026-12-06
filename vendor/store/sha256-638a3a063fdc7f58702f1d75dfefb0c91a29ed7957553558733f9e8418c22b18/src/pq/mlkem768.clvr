@@ -1,5 +1,7 @@
 package crypto
 
+import self.hash.*
+
 // ML-KEM-768 (FIPS 203): key generation, encapsulation and decapsulation.
 //
 //   mlkem768Keygen(ek, dk, d, z)     ML-KEM.KeyGen_internal (Algorithm 16)

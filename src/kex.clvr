@@ -1,6 +1,7 @@
 package tls13
 
-import crypto.{x25519, mlkem768CheckEk}
+import crypto.ec.x25519
+import crypto.pq.mlkem768CheckEk
 
 // The key exchange (RFC 8446 §4.2.8, §7.4) for X25519 (0x001d) and X25519MLKEM768
 // (0x11ec, draft-ietf-tls-ecdhe-mlkem): the client's share is the ML-KEM-768

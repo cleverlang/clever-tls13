@@ -276,24 +276,24 @@ private inline fun qrs2(a: Secret<U32>, b: Secret<U32>, c: Secret<U32>, d: Secre
   e: Secret<U32>, f: Secret<U32>, g: Secret<U32>, h: Secret<U32>)
   : (Secret<U32>, Secret<U32>, Secret<U32>, Secret<U32>,
     Secret<U32>, Secret<U32>, Secret<U32>, Secret<U32>) {
-    val a1 = a +% b
-    val e1 = e +% f
-    val d1 = rotl(d ^ a1, 16)
-    val h1 = rotl(h ^ e1, 16)
-    val c1 = c +% d1
-    val g1 = g +% h1
-    val b1 = rotl(b ^ c1, 12)
-    val f1 = rotl(f ^ g1, 12)
-    val a2 = a1 +% b1
-    val e2 = e1 +% f1
-    val d2 = rotl(d1 ^ a2, 8)
-    val h2 = rotl(h1 ^ e2, 8)
-    val c2 = c1 +% d2
-    val g2 = g1 +% h2
-    val b2 = rotl(b1 ^ c2, 7)
-    val f2 = rotl(f1 ^ g2, 7)
-    (a2, b2, c2, d2, e2, f2, g2, h2)
-  }
+  val a1 = a +% b
+  val e1 = e +% f
+  val d1 = rotl(d ^ a1, 16)
+  val h1 = rotl(h ^ e1, 16)
+  val c1 = c +% d1
+  val g1 = g +% h1
+  val b1 = rotl(b ^ c1, 12)
+  val f1 = rotl(f ^ g1, 12)
+  val a2 = a1 +% b1
+  val e2 = e1 +% f1
+  val d2 = rotl(d1 ^ a2, 8)
+  val h2 = rotl(h1 ^ e2, 8)
+  val c2 = c1 +% d2
+  val g2 = g1 +% h2
+  val b2 = rotl(b1 ^ c2, 7)
+  val f2 = rotl(f1 ^ g2, 7)
+  (a2, b2, c2, d2, e2, f2, g2, h2)
+}
 
 // Keystream blocks 0 and 1 into o[0..128], in general-purpose registers. For short
 // messages this halves the latency of the 4-way vector path.
@@ -597,29 +597,36 @@ private inline fun chacha9p(o: &mut Array<U8, 576>, cb: &mut Array<U8, 576>, inp
     y14 +% s14,
     y15 +% s15
   )
-  val w0 = declassify(inp.loadLe64(512u64) ^ ((z0 +% st[0]).toU64() | ((z1 +% st[1]).toU64() << 32)))
+  val w0 =
+    declassify(inp.loadLe64(512u64) ^ ((z0 +% st[0]).toU64() | ((z1 +% st[1]).toU64() << 32)))
   o.storeLe64(512u64, w0)
   cb.storeLe64(512u64, w0)
-  val w1 = declassify(inp.loadLe64(520u64) ^ ((z2 +% st[2]).toU64() | ((z3 +% st[3]).toU64() << 32)))
+  val w1 =
+    declassify(inp.loadLe64(520u64) ^ ((z2 +% st[2]).toU64() | ((z3 +% st[3]).toU64() << 32)))
   o.storeLe64(520u64, w1)
   cb.storeLe64(520u64, w1)
-  val w2 = declassify(inp.loadLe64(528u64) ^ ((z4 +% st[4]).toU64() | ((z5 +% st[5]).toU64() << 32)))
+  val w2 =
+    declassify(inp.loadLe64(528u64) ^ ((z4 +% st[4]).toU64() | ((z5 +% st[5]).toU64() << 32)))
   o.storeLe64(528u64, w2)
   cb.storeLe64(528u64, w2)
-  val w3 = declassify(inp.loadLe64(536u64) ^ ((z6 +% st[6]).toU64() | ((z7 +% st[7]).toU64() << 32)))
+  val w3 =
+    declassify(inp.loadLe64(536u64) ^ ((z6 +% st[6]).toU64() | ((z7 +% st[7]).toU64() << 32)))
   o.storeLe64(536u64, w3)
   cb.storeLe64(536u64, w3)
-  val w4 = declassify(inp.loadLe64(544u64) ^ ((z8 +% st[8]).toU64() | ((z9 +% st[9]).toU64() << 32)))
+  val w4 =
+    declassify(inp.loadLe64(544u64) ^ ((z8 +% st[8]).toU64() | ((z9 +% st[9]).toU64() << 32)))
   o.storeLe64(544u64, w4)
   cb.storeLe64(544u64, w4)
-  val w5 = declassify(inp.loadLe64(552u64) ^ ((z10 +% st[10]).toU64() | ((z11 +% st[11]).toU64() << 32)))
+  val w5 =
+    declassify(inp.loadLe64(552u64) ^ ((z10 +% st[10]).toU64() | ((z11 +% st[11]).toU64() << 32)))
   o.storeLe64(552u64, w5)
   cb.storeLe64(552u64, w5)
   val w6 =
     declassify(inp.loadLe64(560u64) ^ ((z12 +% (ctr +% 8u32)).toU64() | ((z13 +% st[13]).toU64() << 32)))
   o.storeLe64(560u64, w6)
   cb.storeLe64(560u64, w6)
-  val w7 = declassify(inp.loadLe64(568u64) ^ ((z14 +% st[14]).toU64() | ((z15 +% st[15]).toU64() << 32)))
+  val w7 =
+    declassify(inp.loadLe64(568u64) ^ ((z14 +% st[14]).toU64() | ((z15 +% st[15]).toU64() << 32)))
   o.storeLe64(568u64, w7)
   cb.storeLe64(568u64, w7)
   if (skip) { (h0, h1, h2) } else { (p0, p1, p2) }

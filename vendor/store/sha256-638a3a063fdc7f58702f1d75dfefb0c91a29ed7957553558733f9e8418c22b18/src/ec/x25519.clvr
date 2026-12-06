@@ -1,5 +1,7 @@
 package crypto
 
+import self.field.Safegcd
+
 // X25519 (RFC 7748): the Diffie-Hellman function on Curve25519.
 //
 // Field elements mod p = 2^255 - 19 are four 64-bit limbs, value = sum l[i] * 2^(64 i).
@@ -49,7 +51,12 @@ inline fun feReduce(t: &Array<Secret<U64>, 8>): Array<Secret<U64>, 4> {
 }
 
 // t[i..i+4] += a * bi, where t[i+4] is zero on entry.
-inline fun feRow(t: &mut Array<Secret<U64>, 8>, a: &Array<Secret<U64>, 4>, bi: Secret<U64>, i: U32) {
+inline fun feRow(
+  t: &mut Array<Secret<U64>, 8>,
+  a: &Array<Secret<U64>, 4>,
+  bi: Secret<U64>,
+  i: U32
+) {
   var c: Secret<Bool> = false
   for (j in 0u32 until 4) {
     val (s, co) = addCarry(t[i + j], a[j] *% bi, c)
@@ -68,7 +75,10 @@ inline fun feRow(t: &mut Array<Secret<U64>, 8>, a: &Array<Secret<U64>, 4>, bi: S
 }
 
 // a * b mod p, loose in and out.
-private inline fun feMul(a: Array<Secret<U64>, 4>, b: Array<Secret<U64>, 4>): Array<Secret<U64>, 4> {
+private inline fun feMul(
+  a: Array<Secret<U64>, 4>,
+  b: Array<Secret<U64>, 4>
+): Array<Secret<U64>, 4> {
   var t: Array<Secret<U64>, 8> = [0; 8]
   for (i in 0u32 until 4) { feRow(t, a, b[i], i) }
   feReduce(t)
@@ -120,7 +130,10 @@ private inline fun feSq(a: Array<Secret<U64>, 4>): Array<Secret<U64>, 4> {
 }
 
 // a + b mod p, loose.
-private inline fun feAdd(a: Array<Secret<U64>, 4>, b: Array<Secret<U64>, 4>): Array<Secret<U64>, 4> {
+private inline fun feAdd(
+  a: Array<Secret<U64>, 4>,
+  b: Array<Secret<U64>, 4>
+): Array<Secret<U64>, 4> {
   val (s0, c0) = addCarry(a[0], b[0], false)
   val (s1, c1) = addCarry(a[1], b[1], c0)
   val (s2, c2) = addCarry(a[2], b[2], c1)
@@ -132,7 +145,10 @@ private inline fun feAdd(a: Array<Secret<U64>, 4>, b: Array<Secret<U64>, 4>): Ar
 // feFold is below 2^255 + 2^64). A borrow out of limb 3 means the difference wrapped by
 // 2^256 = 38 (mod p), so subtract 38; then a - b + 2^256 >= 2^256 - b > 38, so that
 // subtraction cannot borrow again. The result is below 2^256.
-private inline fun feSub(a: Array<Secret<U64>, 4>, b: Array<Secret<U64>, 4>): Array<Secret<U64>, 4> {
+private inline fun feSub(
+  a: Array<Secret<U64>, 4>,
+  b: Array<Secret<U64>, 4>
+): Array<Secret<U64>, 4> {
   val (s0, c0) = subBorrow(a[0], b[0], false)
   val (s1, c1) = subBorrow(a[1], b[1], c0)
   val (s2, c2) = subBorrow(a[2], b[2], c1)

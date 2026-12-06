@@ -1,6 +1,6 @@
 package tls13
 
-import crypto.{P3Secret, edAddCompleteSecret, feMulSecret, feAddSecret, feSubSecret, feSelectSecret, feInvertSecret,
+import crypto.ec.{P3Secret, edAddCompleteSecret, feMulSecret, feAddSecret, feSubSecret, feSelectSecret, feInvertSecret,
   feToBytesSecret}
 
 // [k]B for Ed25519 signing and for X25519 public keys, with the fixed base: k's signed radix-16 digits e_0..e_63

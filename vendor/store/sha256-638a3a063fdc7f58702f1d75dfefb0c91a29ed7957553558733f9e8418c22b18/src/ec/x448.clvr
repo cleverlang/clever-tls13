@@ -1,5 +1,7 @@
 package crypto
 
+import self.field.MontField
+
 // X448 (RFC 7748 §5: curve448, A = 156326, p = 2^448 - 2^224 - 1) and X25519 (curve25519,
 // A = 486662, p = 2^255 - 19) as instances of the curve kit's `MontgomeryLadder`
 // (lib/crypto/montcurve.clvr) over `MontField` (lib/crypto/montfield.clvr; SPEC-v3 §16.4).

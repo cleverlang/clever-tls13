@@ -847,7 +847,10 @@ module MontField(N: U32, M: Array<U64, N>) {
     for (j in 0u32 until N) { r[j] = (r[j] & keep) | (d[j] & ~keep) }
   }
 
-  inline fun addSecret(a: &Array<Secret<U64>, N>, b: &Array<Secret<U64>, N>): Array<Secret<U64>, N> {
+  inline fun addSecret(
+    a: &Array<Secret<U64>, N>,
+    b: &Array<Secret<U64>, N>
+  ): Array<Secret<U64>, N> {
     var s: Array<Secret<U64>, N> = [0u64; N]
     var c: Secret<Bool> = false
     for (j in 0u32 until N) {
@@ -859,7 +862,10 @@ module MontField(N: U32, M: Array<U64, N>) {
     s
   }
 
-  inline fun subSecret(a: &Array<Secret<U64>, N>, b: &Array<Secret<U64>, N>): Array<Secret<U64>, N> {
+  inline fun subSecret(
+    a: &Array<Secret<U64>, N>,
+    b: &Array<Secret<U64>, N>
+  ): Array<Secret<U64>, N> {
     var d: Array<Secret<U64>, N> = [0u64; N]
     var b0: Secret<Bool> = false
     for (j in 0u32 until N) {
@@ -880,7 +886,10 @@ module MontField(N: U32, M: Array<U64, N>) {
   inline fun negSecret(a: &Array<Secret<U64>, N>): Array<Secret<U64>, N> = subSecret(ZERO, a)
   inline fun dblSecret(a: &Array<Secret<U64>, N>): Array<Secret<U64>, N> = addSecret(a, a)
 
-  inline fun wideSecret(a: &Array<Secret<U64>, N>, b: &Array<Secret<U64>, N>): Array<Secret<U64>, NN> {
+  inline fun wideSecret(
+    a: &Array<Secret<U64>, N>,
+    b: &Array<Secret<U64>, N>
+  ): Array<Secret<U64>, NN> {
     var t: Array<Secret<U64>, NN> = [0u64; NN]
     for (i in 0u32 until N) {
       val bi = b[i]
@@ -939,7 +948,10 @@ module MontField(N: U32, M: Array<U64, N>) {
     x
   }
 
-  inline fun mulCarrySecret(a: &Array<Secret<U64>, N>, b: &Array<Secret<U64>, N>): Array<Secret<U64>, N> {
+  inline fun mulCarrySecret(
+    a: &Array<Secret<U64>, N>,
+    b: &Array<Secret<U64>, N>
+  ): Array<Secret<U64>, N> {
     var t: Array<Secret<U64>, N> = [0u64; N]
     var hi: Secret<U64> = 0u64
     for (i in 0u32 until N) {
@@ -1634,7 +1646,7 @@ export fun p224_shape(): Array<U32, 4> = [TP224.BITS, TP224.L, TP224.BATCHES, TP
 // keep is all-ones iff (b && !carry), selecting r when r < m and d = r - m otherwise.
 law condsub_mask_spec(b: Bool, carry: Bool, r: U64, d: U64):
   ((r & (0u64 -% (select(b, 1u64, 0u64) & select(carry, 0u64, 1u64)))) |
-    (d & ~(0u64 -% (select(b, 1u64, 0u64) & select(carry, 0u64, 1u64))))) ==
+      (d & ~(0u64 -% (select(b, 1u64, 0u64) & select(carry, 0u64, 1u64))))) ==
   (if (b && !carry) { r } else { d })
   proof by
     cases b
@@ -1653,5 +1665,5 @@ law sub_borrow_mask_spec(bo: Bool, m: U64):
 // most 2^64 - 2^32, so adding the carry of the chain below it cannot carry out.
 law redc_p256_top_word(k: U64):
   ((((k.toU128() << 64) | k.toU128()) -% (k.toU128() << 32)) >> 64).truncU64() <=
-    0xFFFFFFFF00000000u64
+  0xFFFFFFFF00000000u64
   proof by bv

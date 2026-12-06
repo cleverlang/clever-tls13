@@ -1,5 +1,7 @@
 package crypto
 
+import self.field.MontField
+
 // Twisted Edwards curves a x^2 + y^2 = 1 + d x^2 y^2 over a field F, with scalars in S:
 // `module TwistedEdwards(F, S, A, D, GX, GY)` (SPEC-v3 §16.4). Ed448's curve
 // (RFC 8032 §5.2, a = 1) is the acceptance instance (lib/crypto/ed448.clvr).
@@ -152,7 +154,8 @@ module TwistedEdwards(F: MontField, S: MontField, A: Array<U64, F.W>, D: Array<U
     val b = F.mulSecret(p.y, q.y)
     val c = F.mulSecret(DM, F.mulSecret(p.t, q.t))
     val d = F.mulSecret(p.z, q.z)
-    val e = F.subSecret(F.subSecret(F.mulSecret(F.addSecret(p.x, p.y), F.addSecret(q.x, q.y)), a), b)
+    val e =
+      F.subSecret(F.subSecret(F.mulSecret(F.addSecret(p.x, p.y), F.addSecret(q.x, q.y)), a), b)
     val f = F.subSecret(d, c)
     val g = F.addSecret(d, c)
     val h = F.subSecret(b, mulASecret(a))
@@ -213,7 +216,7 @@ law edwards_nibble_bound(w: U64, shift: U32):
 // Packing the x parity bit into bit 7 preserves the low 7 bits of the top byte.
 law edwards_pack_sign_spec(top: U8, xLsb: U8):
   (edwardsPackSignSecret(top, xLsb) & 0x7Fu8) == (top & 0x7Fu8) &&
-    ((edwardsPackSignSecret(top, xLsb) >> 7u8) == ((top >> 7u8) | (xLsb & 1u8)))
+  ((edwardsPackSignSecret(top, xLsb) >> 7u8) == ((top >> 7u8) | (xLsb & 1u8)))
   proof by
     simp
     bv

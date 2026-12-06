@@ -1,5 +1,7 @@
 package crypto
 
+import self.field.{Safegcd, gcdUpdateFg, signed62}
+
 // The Vesta curve y^2 = x^3 + 5 over Fq, and multi-scalar multiplication (MSM) on it:
 // the inner-product-argument commitments of Halo 2 (Orchard's proofs) are Vesta points with
 // scalars in Fp.

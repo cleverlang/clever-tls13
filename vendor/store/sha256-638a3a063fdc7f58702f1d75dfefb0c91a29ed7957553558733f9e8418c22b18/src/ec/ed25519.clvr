@@ -493,7 +493,7 @@ fun sha512Finish(out: &mut Array<U8, 64>, st: &mut Array<U64, 8>, buf: &mut Arra
 }
 
 // out = SHA-512(msg).
-private export fun sha512(out: &mut Array<U8, 64>, msg: &Bytes) {
+private export fun ed25519Sha512(out: &mut Array<U8, 64>, msg: &Bytes) {
   var st = SHA512_IV
   var buf = [0u8; 128]
   for (i, blk in msg.chunksExact(128)) { sha512Block(st, blk) }

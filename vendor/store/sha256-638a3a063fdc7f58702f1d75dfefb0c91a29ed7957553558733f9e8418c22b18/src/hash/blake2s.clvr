@@ -83,8 +83,8 @@ export fun blake2sPersonal256(msg: &Bytes, personal: &Bytes): Array<Secret<U8>, 
 // and 1..64 bytes for non-empty messages.
 law blake2s_final_block_span(len: U64):
   (if (len == 0u64) { 0u64 } else { ((len - 1u64) / 64u64) * 64u64 }) <= len &&
-    len - (if (len == 0u64) { 0u64 } else { ((len - 1u64) / 64u64) * 64u64 }) <= 64u64 &&
-    (len == 0u64 || len - ((len - 1u64) / 64u64) * 64u64 >= 1u64)
+  len - (if (len == 0u64) { 0u64 } else { ((len - 1u64) / 64u64) * 64u64 }) <= 64u64 &&
+  (len == 0u64 || len - ((len - 1u64) / 64u64) * 64u64 >= 1u64)
   proof by bv
 
 // b2sGWords matches the RFC 7693 §3.1 quarter-round G (with rotations written as shift pairs).

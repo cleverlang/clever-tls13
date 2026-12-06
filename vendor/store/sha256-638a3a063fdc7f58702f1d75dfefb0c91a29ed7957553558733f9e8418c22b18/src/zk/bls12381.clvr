@@ -1,5 +1,8 @@
 package crypto
 
+import self.field.{MontField, QuadExt, CubicExt}
+import self.ec.ShortWeierstrass
+
 // BLS12-381 (draft-irtf-cfrg-pairing-friendly-curves-11 §4.2.1; the curve of Zcash and
 // Ethereum's consensus layer): the fields Fp, Fr and the tower Fp2, Fp6, Fp12, the groups
 // G1 over Fp and G2 over Fp2, and the optimal ate pairing e: G1 x G2 -> GT, all from the
@@ -421,8 +424,8 @@ export fun bls_g2_decode(out: &mut Array<U8, 193>, b: &Array<U8, 193>, len: U32)
 // its Miller-loop shift |x| >> 1 has top bit at index 62.
 law bls_x_param_shape(k: U32):
   (BLS_X & 1u64) == 0u64 && ((BLS_X >> 63u64) == 1u64) &&
-    (((BLS_X >> 1u64) >> 62u64) == 1u64) &&
-    (k >= 62u32 || (61u32 - k) < 62u32)
+  (((BLS_X >> 1u64) >> 62u64) == 1u64) &&
+  (k >= 62u32 || (61u32 - k) < 62u32)
   proof by bv
 
 // The decomposition of |x| that blsPowX follows
