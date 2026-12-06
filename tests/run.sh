@@ -42,7 +42,7 @@ $OPENSSL version | grep -q '^OpenSSL 4\.1\.0' || fail "OpenSSL 4.1.0 is needed a
 
 step "obligations"
 $C check src/api.clvr > /dev/null
-for f in $(grep -l '^law' src/*.clvr); do
+for f in $(grep -l '^law' $(find src -name '*.clvr' | sort)); do
   tools/heavy.sh tools/prove.sh "$f" "$OUT/$(basename "$f" .clvr).proofs.json" > "$OUT/prove.log" 2>&1 \
     || { cat "$OUT/prove.log"; fail "clever prove $f"; }
   if grep -Eq '^(FAILED|failed|unproven)' "$OUT/prove.log"; then cat "$OUT/prove.log"; fail "a law of $f is not proven"; fi

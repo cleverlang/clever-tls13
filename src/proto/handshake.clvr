@@ -1,5 +1,8 @@
 package tls13
 
+import self.crypto.*
+import self.wire.*
+
 // The TLS 1.3 handshake (RFC 8446 §4), both roles, as a strict state machine over
 // complete handshake messages (conn.clvr reassembles them from records). A handler checks
 // one message against the phase, parses it completely (lengths must add up exactly,

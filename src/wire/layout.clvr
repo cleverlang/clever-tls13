@@ -1,5 +1,7 @@
 package tls13
 
+import self.crypto.*
+
 // The memory of a connection, all of it the caller's, in three buffers: the type checker
 // keeps every secret out of the public two, and a call never reads and writes one buffer
 // through two arguments (SPEC-v1 §3.2), so a record is decrypted from one into the other.

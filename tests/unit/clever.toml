@@ -1,5 +1,5 @@
 [package]
 name = "unit"
 [deps]
-tls13 = { path = "../../src" }
+tls13 = { path = "../.." }
 crypto = { hash = "sha256:638a3a063fdc7f58702f1d75dfefb0c91a29ed7957553558733f9e8418c22b18" }
