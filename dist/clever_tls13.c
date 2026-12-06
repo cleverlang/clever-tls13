@@ -5347,6 +5347,14 @@ CLV_HW_SPLIT CLV_HW_TARGET_AES uint64_t clv_f7_tls13_client_new_hw(uint8_t *rest
   }
   return UINT64_C(0);
 }
+/* tls13_client_new: entry of a secret computation (SPEC-v1 §9.7) */
+uint64_t tls13_client_new(uint8_t *restrict v0_st, uint64_t v1_st_len, uint8_t *restrict v2_wk, uint64_t v3_wk_len, uint8_t *restrict v4_ks, const uint8_t *restrict v5_entropy, uint64_t v6_entropy_len, const uint8_t *restrict v7_server_name, uint64_t v8_server_name_len, const uint8_t *restrict v9_anchor, uint64_t v10_anchor_len, uint64_t v11_groups, uint64_t v12_shares, uint64_t v13_now) {
+  uintptr_t clv_scrub_s = clv_scrub_enter();
+  uint64_t clv_r = clv_s_tls13_client_new(v0_st, v1_st_len, v2_wk, v3_wk_len, v4_ks, v5_entropy, v6_entropy_len, v7_server_name, v8_server_name_len, v9_anchor, v10_anchor_len, v11_groups, v12_shares, v13_now);
+  clv_stack_scrub(CLV_SCRUB_LOW(), 65536u);
+  clv_scrub_leave(clv_scrub_s);
+  return clv_r;
+}
 
 /* Flow function tls13_server_key */
 void clv_s_tls13_server_key(uint8_t *restrict v0_key, const uint8_t *restrict v1_seed) __attribute__((noinline, visibility("hidden")));
