@@ -1,3 +1,6 @@
+> **Moved:** This repository has moved to [`cleverlang/clever-libs/crypto/tls`](https://github.com/cleverlang/clever-libs/tree/main/crypto/tls) with full git history preserved.
+> Development, issues, and multi-platform FFI packages now live there.
+
 # clever-tls13
 
 A TLS 1.3 client and server (RFC 8446) in [Clever](../cleverlang), post-quantum ready
